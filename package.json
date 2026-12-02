@@ -1,17 +1,17 @@
 {
   "name": "dsh-poor-agent",
-  "version": "0.1.0",
+  "version": "2.1.0",
   "description": "DSH orchestration plugin that splits work into tickets and runs each one in an isolated Worker session, in parallel.",
   "type": "module",
   "license": "MIT",
-  "author": "red-pig",
+  "author": "RedPig-yj",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/red-pig/dsh-poor-agent.git"
+    "url": "git+https://github.com/RedPig-yj/dsh-poor-agent.git"
   },
-  "homepage": "https://github.com/red-pig/dsh-poor-agent#readme",
+  "homepage": "https://github.com/RedPig-yj/dsh-poor-agent#readme",
   "bugs": {
-    "url": "https://github.com/red-pig/dsh-poor-agent/issues"
+    "url": "https://github.com/RedPig-yj/dsh-poor-agent/issues"
   },
   "engines": {
     "node": ">=22.5.0"
@@ -46,7 +46,7 @@
     "docs/ARCHITECTURE.md"
   ],
   "scripts": {
-    "test": "node test/validate.cjs && node test/smoke.mjs && node test/host.mjs && node test/client.mjs && node test/wake.mjs && node test/state.mjs && node test/effects.mjs && node test/store.mjs && node test/mandate.mjs"
+    "test": "node test/validate.cjs && node test/smoke.mjs && node test/host.mjs && node test/client.mjs && node test/wake.mjs && node test/state.mjs && node test/effects.mjs && node test/store.mjs && node test/mandate.mjs && node test/markdown.mjs"
   },
   "devDependencies": {
     "js-yaml": "^4.3.2"

@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
         'chat.send': '发送',
         'chat.stop': '停止本轮',
         'chat.thinking': '思考中…',
+        'chat.you': '你',
+        'chat.tools': '工具调用',
         'chat.empty': '还没有对话。直接输入任务，前台会拆解、派给 Worker，并把结果总结回来。',
         'chat.openFull': '打开完整对话',
         'chat.starting': '正在准备前台会话…',
@@ -157,6 +159,8 @@ window.__ModuleLoader__.load({
         'chat.send': 'Send',
         'chat.stop': 'Stop turn',
         'chat.thinking': '思考中…',
+        'chat.you': 'You',
+        'chat.tools': 'tool calls',
         'chat.empty': 'No conversation yet. Type a task; the front desk decomposes it, dispatches workers and reports back.',
         'chat.openFull': 'Open full conversation',
         'chat.starting': '正在准备前台会话…',
@@ -484,11 +488,42 @@ window.__ModuleLoader__.load({
     .sa-rail-preview { position:absolute; right:38px; width:min(280px,56vw); padding:8px 10px; border-radius:8px; background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#18181b); box-shadow:0 6px 24px rgba(0,0,0,.18); z-index:20; pointer-events:none; }
     .sa-rail-preview-prompt { font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .sa-rail-preview-response { margin-top:3px; font-size:11.5px; color:var(--dsw-alias-label-caption,#71717a); display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
-      .sa-row { display:flex; flex-direction:column; gap:4px; margin:0 0 14px; }
-      .sa-who { font-size:11px; color:var(--dsw-alias-label-secondary,#6b7280); }
-      .sa-bubble { white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.6; padding:10px 12px; border-radius:12px; border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.06)); background:var(--dsw-alias-bg-layer-2,#f7f7f8); }
-      .sa-row.user .sa-bubble { background:var(--dsw-alias-brand-primary-weak,rgba(59,130,246,.10)); border-color:transparent; }
-      .sa-tool { font-size:12px; color:var(--dsw-alias-label-secondary,#6b7280); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; padding:2px 0 2px 10px; border-left:2px solid var(--dsw-alias-border-l1,rgba(0,0,0,.12)); }
+      .sa-msg { display:flex; flex-direction:column; gap:5px; margin:0 0 18px; }
+      .sa-msg.user { align-items:flex-end; }
+      .sa-who { font-size:10.5px; letter-spacing:.02em; color:var(--dsw-alias-label-tertiary,#9ca3af); padding:0 2px; }
+      .sa-msg.user .sa-who { text-align:right; }
+      .sa-bubble { white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.6; padding:8px 12px; border-radius:12px 12px 4px 12px; background:var(--dsw-alias-brand-primary-weak,rgba(59,130,246,.10)); max-width:86%; }
+      .sa-md { font-size:13.5px; line-height:1.7; color:var(--dsw-alias-label-primary,#1f2937); word-break:break-word; max-width:100%; }
+      .sa-md > :first-child { margin-top:0; }
+      .sa-md > :last-child { margin-bottom:0; }
+      .sa-md .sa-p { margin:0 0 9px; white-space:pre-wrap; }
+      .sa-md .sa-h { margin:14px 0 6px; font-weight:650; line-height:1.4; }
+      .sa-md .sa-h1 { font-size:16px; }
+      .sa-md .sa-h2 { font-size:15px; }
+      .sa-md .sa-h3 { font-size:14px; }
+      .sa-md .sa-h4 { font-size:13px; }
+      .sa-md .sa-list { margin:4px 0 10px; padding-left:20px; }
+      .sa-md .sa-list li { margin:2px 0; }
+      .sa-md .sa-quote { margin:8px 0; padding:2px 10px; border-left:3px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); color:var(--dsw-alias-label-secondary,#4b5563); }
+      .sa-md .sa-pre { margin:8px 0 10px; position:relative; background:var(--dsw-alias-bg-layer-2,#f6f7f9); border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); border-radius:8px; overflow:auto; }
+      .sa-md .sa-pre code { display:block; padding:10px 12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; line-height:1.55; white-space:pre; }
+      .sa-md .sa-pre-lang { position:absolute; top:0; right:8px; font-size:9.5px; padding:1px 4px; color:var(--dsw-alias-label-tertiary,#9ca3af); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:0 0 4px 4px; }
+      .sa-md .sa-code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; padding:1px 5px; border-radius:4px; background:var(--dsw-alias-bg-layer-2,#f3f4f6); }
+      .sa-md a { color:var(--dsw-alias-brand-primary,#2563eb); text-decoration:underline; }
+      .sa-md .sa-hr { margin:14px 0; border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); }
+      .sa-md .sa-table-wrap { overflow:auto; margin:8px 0 10px; }
+      .sa-md .sa-table { border-collapse:collapse; font-size:12.5px; min-width:100%; }
+      .sa-md .sa-table th, .sa-md .sa-table td { padding:5px 9px; border-bottom:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); text-align:left; vertical-align:top; }
+      .sa-md .sa-table th { font-weight:600; color:var(--dsw-alias-label-secondary,#4b5563); background:var(--dsw-alias-bg-layer-2,#f7f8fa); }
+      .sa-md.live::after { content:''; display:inline-block; width:6px; height:12px; margin-left:2px; vertical-align:-1px; background:var(--dsw-alias-brand-primary,#2563eb); animation:sa-blink 1s steps(2) infinite; }
+      @keyframes sa-blink { 50% { opacity:0; } }
+      .sa-tools { margin:0 0 12px; font-size:11.5px; color:var(--dsw-alias-label-secondary,#6b7280); }
+      .sa-tools-head { cursor:pointer; display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:6px; background:var(--dsw-alias-bg-layer-2,#f3f4f6); list-style:none; user-select:none; }
+      .sa-tools-head::-webkit-details-marker { display:none; }
+      .sa-tools-head:hover { color:var(--dsw-alias-label-primary,#374151); }
+      .sa-tools-icon { font-size:10px; opacity:.7; }
+      .sa-tools-body { margin:6px 0 0 4px; padding-left:9px; border-left:2px solid var(--dsw-alias-border-l1,rgba(0,0,0,.1)); }
+      .sa-tool { font-size:12px; color:var(--dsw-alias-label-secondary,#6b7280); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; padding:3px 0; word-break:break-all; }
       .sa-tool b { font-weight:600; color:var(--dsw-alias-label-primary,#374151); }
       .sa-compose { border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08)); padding:12px 16px 14px; display:flex; flex-direction:column; gap:8px; }
       .sa-chat-drop { outline:2px dashed var(--dsw-alias-brand-primary,#2563eb); outline-offset:-8px; border-radius:12px; }
@@ -1533,6 +1568,171 @@ window.__ModuleLoader__.load({
         ))
     }
 
+    // ---- chat message rendering -------------------------------------------
+    const MD_INLINE = /(\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*)/g
+
+    function renderInline(text, keyBase) {
+      const out = []
+      let last = 0
+      let match
+      let index = 0
+      MD_INLINE.lastIndex = 0
+      while ((match = MD_INLINE.exec(text))) {
+        if (match.index > last) out.push(text.slice(last, match.index))
+        const token = match[0]
+        const key = keyBase + '-' + (index++)
+        if (token.startsWith('**') || token.startsWith('__')) {
+          out.push(h('strong', { key }, token.slice(2, -2)))
+        } else if (token.startsWith('`')) {
+          out.push(h('code', { key, className: 'sa-code' }, token.slice(1, -1)))
+        } else if (token.startsWith('[')) {
+          const link = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token)
+          if (link) out.push(h('a', { key, href: link[2], target: '_blank', rel: 'noreferrer' }, link[1]))
+          else out.push(token)
+        } else {
+          out.push(h('em', { key }, token.slice(1, -1)))
+        }
+        last = match.index + token.length
+      }
+      if (last < text.length) out.push(text.slice(last))
+      return out
+    }
+
+    const MD_LIST = /^\s*([-*+]|\d+[.)])\s+/
+    const MD_HEAD = /^(#{1,4})\s+(.+?)\s*$/
+    const MD_TABLE_DIV = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/
+    const MD_FENCE = /^\s*(```|~~~)/
+
+    function parseMarkdown(text) {
+      const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n')
+      const blocks = []
+      let i = 0
+      while (i < lines.length) {
+        const line = lines[i]
+        if (!line.trim()) { i += 1; continue }
+        const fence = MD_FENCE.exec(line)
+        if (fence) {
+          const marker = fence[1]
+          const lang = line.trim().slice(3).trim()
+          const body = []
+          i += 1
+          while (i < lines.length && !lines[i].trim().startsWith(marker)) { body.push(lines[i]); i += 1 }
+          i += 1
+          blocks.push(h('pre', { key: 'b' + blocks.length, className: 'sa-pre' },
+            lang ? h('div', { className: 'sa-pre-lang' }, lang) : null,
+            h('code', null, body.join('\n'))))
+          continue
+        }
+        const head = MD_HEAD.exec(line)
+        if (head) {
+          const level = head[1].length
+          blocks.push(h('div', { key: 'b' + blocks.length, className: 'sa-h sa-h' + level },
+            ...renderInline(head[2], 'h' + blocks.length)))
+          i += 1
+          continue
+        }
+        if (/^\s*(---+|\*\*\*+|___+)\s*$/.test(line)) {
+          blocks.push(h('div', { key: 'b' + blocks.length, className: 'sa-hr' }))
+          i += 1
+          continue
+        }
+        if (line.trim().startsWith('>')) {
+          const quote = []
+          while (i < lines.length && lines[i].trim().startsWith('>')) {
+            quote.push(lines[i].trim().replace(/^>\s?/, ''))
+            i += 1
+          }
+          blocks.push(h('blockquote', { key: 'b' + blocks.length, className: 'sa-quote' },
+            quote.map((entry, index) => h('div', { key: index }, ...renderInline(entry, 'q' + blocks.length + '-' + index)))))
+          continue
+        }
+        if (MD_LIST.test(line)) {
+          const ordered = /^\s*\d+[.)]/.test(line)
+          const items = []
+          while (i < lines.length && MD_LIST.test(lines[i])) {
+            items.push(h('li', { key: items.length },
+              ...renderInline(lines[i].replace(MD_LIST, ''), 'l' + blocks.length + '-' + items.length)))
+            i += 1
+          }
+          blocks.push(h(ordered ? 'ol' : 'ul', { key: 'b' + blocks.length, className: 'sa-list' }, items))
+          continue
+        }
+        if (line.includes('|') && MD_TABLE_DIV.test(lines[i + 1] || '')) {
+          const splitRow = (value) => value.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim())
+          const headCells = splitRow(line)
+          const rows = []
+          i += 2
+          while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+            rows.push(splitRow(lines[i]))
+            i += 1
+          }
+          blocks.push(h('div', { key: 'b' + blocks.length, className: 'sa-table-wrap' },
+            h('table', { className: 'sa-table' },
+              h('thead', null, h('tr', null, headCells.map((cell, index) =>
+                h('th', { key: index }, ...renderInline(cell, 't' + blocks.length + 'h' + index))))),
+              h('tbody', null, rows.map((row, rowIndex) => h('tr', { key: rowIndex }, row.map((cell, cellIndex) =>
+                h('td', { key: cellIndex }, ...renderInline(cell, 't' + blocks.length + 'r' + rowIndex + 'c' + cellIndex)))))))))
+          continue
+        }
+        const para = []
+        while (i < lines.length) {
+          const current = lines[i]
+          if (!current.trim()) break
+          if (MD_FENCE.test(current) || MD_HEAD.test(current) || /^\s*(---+|\*\*\*+|___+)\s*$/.test(current)) break
+          if (current.trim().startsWith('>') || MD_LIST.test(current)) break
+          if (current.includes('|') && MD_TABLE_DIV.test(lines[i + 1] || '')) break
+          para.push(current.trim())
+          i += 1
+        }
+        if (para.length) blocks.push(h('p', { key: 'b' + blocks.length, className: 'sa-p' },
+          ...renderInline(para.join('\n'), 'p' + blocks.length)))
+      }
+      return blocks
+    }
+
+    function MarkdownMessage(props) {
+      const { text, live } = props
+      const blocks = useMemo(() => parseMarkdown(text), [text])
+      return h('div', { className: 'sa-md' + (live ? ' live' : '') }, ...blocks)
+    }
+
+    function groupChat(rows) {
+      const out = []
+      for (const row of rows) {
+        if (row.kind === 'tool') {
+          const last = out[out.length - 1]
+          if (last && last.kind === 'tools') last.items.push(row)
+          else out.push({ kind: 'tools', items: [row] })
+        } else {
+          out.push(row)
+        }
+      }
+      return out
+    }
+
+    function ChatMessage(props) {
+      const { row, t } = props
+      if (row.kind === 'tools') {
+        return h('details', { className: 'sa-tools' },
+          h('summary', { className: 'sa-tools-head' },
+            h('span', { className: 'sa-tools-icon' }, '⚙'),
+            h('span', null, t('chat.tools') + ' ' + row.items.length)),
+          h('div', { className: 'sa-tools-body' },
+            row.items.map((item, index) => h('div', { className: 'sa-tool', key: index },
+              h('b', null, item.name), item.args ? ' ' + item.args : ''))))
+      }
+      const user = row.kind === 'user'
+      return h('div', {
+        className: 'sa-msg ' + (user ? 'user' : 'assistant'),
+        'data-turn': user && row.turn !== undefined ? String(row.turn) : undefined,
+      },
+        h('div', { className: 'sa-who' },
+          (user ? t('chat.you') : 'Poor Agent') + ' · ' + fmtTime(row.time) + (row.live ? ' · ' + t('chat.thinking') : '')),
+        user
+          ? h('div', { className: 'sa-bubble' }, row.text)
+          : h(MarkdownMessage, { text: row.text, live: row.live }))
+    }
+
     function Dashboard(props) {
       const { t, ctx } = props
       const [snapshot, setSnapshot] = useState(null)
@@ -1655,6 +1855,8 @@ window.__ModuleLoader__.load({
         if (!reference) return []
         try { return readChat(reference.binding.eventSource.getSnapshot().entries) } catch { return [] }
       }, [tick])
+
+      const displayRows = useMemo(() => groupChat(rows), [rows])
 
       const railTurns = useMemo(() => {
         const list = []
@@ -1972,19 +2174,7 @@ window.__ModuleLoader__.load({
           rows.length === 0
             ? h('div', { className: 'sa-empty' },
               ready ? t('chat.empty') : t('chat.starting'))
-            : rows.map((row, index) => {
-              if (row.kind === 'tool') {
-                return h('div', { className: 'sa-tool', key: index },
-                  h('b', null, row.name), row.args ? ` ${row.args}` : '')
-              }
-              return h('div', {
-                className: `sa-row ${row.kind === 'user' ? 'user' : 'assistant'}`,
-                key: index,
-                'data-turn': row.kind === 'user' && row.turn !== undefined ? String(row.turn) : undefined,
-              },
-                h('div', { className: 'sa-who' }, `${row.kind === 'user' ? '你' : 'Poor Agent'} · ${fmtTime(row.time)}${row.live ? ` · ${t('chat.thinking')}` : ''}`),
-                h('div', { className: 'sa-bubble' }, row.text))
-            })),
+            : displayRows.map((row, index) => h(ChatMessage, { key: index, row, t }))),
         h(ChatRail, { turns: railTurns, scrollRef: chatScrollRef, t }),
         h('div', { className: 'sa-compose' },
           staged.length || uploading

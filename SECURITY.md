@@ -4,14 +4,14 @@
 
 | 版本 | 是否接受安全修复 |
 | --- | --- |
-| 0.1.x | 是 |
-| < 0.1.0 | 否（内部开发版本，未公开发布） |
+| 2.1.x | 是 |
+| < 2.1.0 | 否（内部开发版本，未公开发布） |
 
 ## 上报漏洞
 
 **不要开公开 issue。** 请通过 GitHub 的私密渠道上报：
 
-<https://github.com/red-pig/dsh-poor-agent/security/advisories/new>
+<https://github.com/RedPig-yj/dsh-poor-agent/security/advisories/new>
 
 （仓库页面 → Security → Report a vulnerability）
 

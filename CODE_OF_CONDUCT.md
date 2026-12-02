@@ -43,7 +43,7 @@
 
 请把骚扰、滥用或其它不可接受的行为，通过 GitHub 私密渠道报给维护者：
 
-<https://github.com/red-pig/dsh-poor-agent/security/advisories/new>
+<https://github.com/RedPig-yj/dsh-poor-agent/security/advisories/new>
 
 （若与安全无关，也可以直接给维护者发 GitHub 私信；不要在公开 issue 里暴露当事人信息。）
 

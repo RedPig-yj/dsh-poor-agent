@@ -339,7 +339,7 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
 
 ## 15. 工程验证
 
-离线测试（`test/`，无需 DSH 运行时）：`validate.cjs`、`smoke.mjs`（16 项）、`host.mjs`、`client.mjs`、`wake.mjs`、`state.mjs`、`effects.mjs`、`store.mjs`、`mandate.mjs`，全部通过。
+离线测试（`test/`，无需 DSH 运行时）：`validate.cjs`、`smoke.mjs`（16 项）、`host.mjs`、`client.mjs`、`wake.mjs`、`state.mjs`、`effects.mjs`、`store.mjs`、`mandate.mjs`、`markdown.mjs`，全部通过。
 
 headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 
@@ -369,8 +369,9 @@ headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 
 ## 17. 开源发布信息
 
-- **许可证**：MIT。仓库根有 `LICENSE`，`package.json` 已声明 `license: "MIT"`，版权行 `Copyright (c) 2026 red-pig`。
+- **许可证**：MIT。仓库根有 `LICENSE`，`package.json` 已声明 `license: "MIT"`，版权行 `Copyright (c) 2026 RedPig-yj`。
 - **仓库结构**：本仓库根即插件根。npm 包只带 `index.js`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`README.md`、`README.zh-CN.md`、`docs/ARCHITECTURE.md`（见 `package.json` 的 `files`）；`test/`、`docs/PLAN-v2.md` 与发布记录留在仓库，但不进 npm 包。
 - **命名**：对外名 Poor Agent，npm 包名 `dsh-poor-agent`；`dsh.bundle.patch` 与 `dsh.client` 声明保持不变。存储目录仍为 `~/.dsh/super-agent`，这是已安装用户的兼容约定，不随改名迁移。
+- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.1.0`。
 - **贡献**：先跑 `npm test` 全绿；改 Host 逻辑需补对应 harness 测试（`test/host.mjs` 的 fake ctx 模式可直接复用）。
 - **敏感信息**：仓库内不要带 `.credentials.yaml`、`~/.dsh` 数据、实验过程日志（`.dsh-restore`、`runs/`、`client-log.jsonl`）。

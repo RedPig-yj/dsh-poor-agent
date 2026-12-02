@@ -58,6 +58,8 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
   change puts affected tickets into review before more work can be dispatched.
 - **Workbench** — pinned Router chat, live ticket tree, inline approval cards, delivered files, workflow switching,
   shared memory.
+- **Readable conversation** — replies render as Markdown (headings, lists, tables, quotes, code fences, inline code,
+  bold, links); consecutive tool calls collapse into a single line.
 - **No runtime dependencies** — storage uses Node's built-in `node:sqlite`, with an automatic JSON fallback.
 
 ## Requirements and compatibility
@@ -261,6 +263,16 @@ Open **"Poor Agent"** in the sidebar:
 
 On first open, if no session is bound yet, the workbench creates and binds a Router-preset session automatically.
 
+### Conversation readability
+
+- Your messages sit on the right in a light-blue bubble; Poor Agent replies render as Markdown (headings, lists,
+  tables, quotes, code fences, inline code, bold, links). Code blocks get a background and a language label, and
+  streaming output shows a blinking cursor.
+- Consecutive tool calls collapse into one "⚙ tool calls N" row; expand it to see the commands and arguments, so they
+  do not bury the conclusion.
+- Output has hierarchy: conclusion paragraphs keep body size, while headings, code, and tables each get their own
+  block, which makes long conversations easier to scan.
+
 ## Limitations
 
 - **No external event sources.** No GitHub, Feishu, or cron triggers; it acts when you speak or when a card wakes it.
@@ -322,4 +334,4 @@ do not open a public issue. This project follows [CODE_OF_CONDUCT.md](CODE_OF_CO
 
 ## License
 
-[MIT](LICENSE) © 2026 red-pig
+[MIT](LICENSE) © 2026 RedPig-yj

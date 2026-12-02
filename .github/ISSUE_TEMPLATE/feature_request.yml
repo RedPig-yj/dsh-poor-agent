@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提之前建议先读 [架构说明](https://github.com/red-pig/dsh-poor-agent/blob/main/docs/ARCHITECTURE.md)。
+        提之前建议先读 [架构说明](https://github.com/RedPig-yj/dsh-poor-agent/blob/main/docs/ARCHITECTURE.md)。
         有些看着缺的能力是**刻意不做**的（例如 Worker 再往下委派、跨机器派单、自动重试到无限次），
         文档「设计边界」一节写了原因。
 

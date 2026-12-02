@@ -78,7 +78,7 @@
 全部离线，不需要 DSH 运行时。先 `npm install`（只装 `js-yaml` 一个开发依赖），然后：
 
 ```bash
-npm test                 # 依次跑下面 9 个文件，全绿即通过
+npm test                 # 依次跑下面 10 个文件，全绿即通过
 node test/validate.cjs   # 校验 package / locale / patch / 预设结构
 node test/smoke.mjs      # 工具注册、建单、汇报、关闭、并发上限
 node test/host.mjs       # Host：状态接口注册与返回结构、审批桥、删除工单
@@ -88,6 +88,7 @@ node test/state.mjs      # 状态机：waiting 释放工位、retry 上限、clo
 node test/effects.mjs    # effects 队列：落盘、退避重试、dead 保留
 node test/store.mjs      # SQLite 存储：导入导出、journal、外部修改重导入
 node test/mandate.mjs    # 授权：创建、续派拦截、撤销、复核
+node test/markdown.mjs   # 对话可读性：标题/列表/代码块/表格/引用/行内标记渲染
 ```
 
 改 Host 逻辑请补对应的 harness 测试（`test/host.mjs` 里的 fake ctx 模式可以直接复用）。

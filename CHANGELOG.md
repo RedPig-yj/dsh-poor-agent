@@ -7,9 +7,9 @@
 
 暂无。
 
-## [0.1.0] - 2026-12-02
+## [2.1.0] - 2026-12-02
 
-首个公开版本。Poor Agent 以 DSH 插件形式发布：Router 主控把工作拆成工单，交给独立的
+首个公开版本，版本号与内部版本对齐（2.1.0）。Poor Agent 以 DSH 插件形式发布：Router 主控把工作拆成工单，交给独立的
 Worker 会话并行执行，结果自动回流。
 
 ### Added
@@ -32,6 +32,9 @@ Worker 会话并行执行，结果自动回流。
   只有人能在前台撤销；Router 权限变更后工单进入「待复核」，确认后才能继续派发。
 - **前台工作台**：固定 Router 会话的聊天窗（流式输出、停止本轮、工具灰行、对话记录跳转）、
   实时工单树、状态计数、按工单打开 Worker 会话、工单删除、工作流切换与重命名。
+- **对话可读性（Markdown 渲染）**：前台助手消息按 Markdown 渲染——标题、列表、表格、引用、
+  代码块（带底色与语言标签）、行内代码、加粗与链接；流式输出带闪烁光标；连续工具调用折叠为
+  「⚙ 工具调用 N」一行。新增 `test/markdown.mjs` 覆盖解析与行内标记。
 - **权限审批桥**：Router / Worker 的权限申请直接弹到前台，可「允许一次」或「拒绝」，
   结果作为 `approval` 阶段汇报写入工单；每张工单可单独切换 `read-only` / `workspace-write` / `danger-full-access`。
 - **文件双向传输**：入站上传（单文件 ≤ 512MB，Router 拿到只读路径写进 brief）；
@@ -39,9 +42,9 @@ Worker 会话并行执行，结果自动回流。
 - **工作流与共享记忆**：工单按 `routerSessionId` 归属工作流；`memory_read` / `memory_save` 维护
   `MEMORY.md`（四固定分节、单行 ≤ 200 字、上限 40 条 / 16KB、拒收疑似凭据），前台可逐条删除。
 - **工作树草稿画布**：前台右侧自由画布（图形、连线、文字、缩放），仅本地 localStorage，不参与执行逻辑。
-- **离线测试**：`test/` 下 9 个 harness（`validate` / `smoke` / `host` / `client` / `wake` / `state` /
-  `effects` / `store` / `mandate`），不需要 DSH 运行时。
+- **离线测试**：`test/` 下 10 个 harness（`validate` / `smoke` / `host` / `client` / `wake` / `state` /
+  `effects` / `store` / `mandate` / `markdown`），不需要 DSH 运行时。
 - **文档**：中英 README、`docs/ARCHITECTURE.md`（架构与原理）、`docs/PLAN-v2.md`（冻结方案）。
 
-[Unreleased]: https://github.com/red-pig/dsh-poor-agent/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/red-pig/dsh-poor-agent/releases/tag/v0.1.0
+[Unreleased]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v2.1.0

@@ -8,18 +8,18 @@ body:
       value: |
         感谢反馈。报之前请先做两件事：
 
-        1. 看一眼 [FAQ](https://github.com/red-pig/dsh-poor-agent#faq)（尤其是「不派单 / 卡住 / 卸载」相关条目）；
+        1. 看一眼 [FAQ](https://github.com/RedPig-yj/dsh-poor-agent#faq)（尤其是「不派单 / 卡住 / 卸载」相关条目）；
         2. 把日志里的**用户名、API key、token、会话内容**删掉再贴上来。
 
         如果涉及安全问题（权限绕过、越权读文件等），**不要开 issue**，请走
-        [Security Advisory](https://github.com/red-pig/dsh-poor-agent/security/advisories/new)。
+        [Security Advisory](https://github.com/RedPig-yj/dsh-poor-agent/security/advisories/new)。
 
   - type: input
     id: plugin-version
     attributes:
       label: 插件版本
       description: 插件管理器里显示的版本，或 `package.json` 的 `version`
-      placeholder: 0.1.0
+      placeholder: 2.1.0
     validations:
       required: true
 
