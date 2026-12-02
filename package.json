@@ -1,0 +1,70 @@
+{
+  "name": "dsh-poor-agent",
+  "version": "0.1.0",
+  "description": "DSH orchestration plugin that splits work into tickets and runs each one in an isolated Worker session, in parallel.",
+  "type": "module",
+  "license": "MIT",
+  "author": "red-pig",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/red-pig/dsh-poor-agent.git"
+  },
+  "homepage": "https://github.com/red-pig/dsh-poor-agent#readme",
+  "bugs": {
+    "url": "https://github.com/red-pig/dsh-poor-agent/issues"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "poor-agent",
+    "router",
+    "worker",
+    "ticket",
+    "subagent",
+    "orchestration"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "README.zh-CN.md",
+    "docs/ARCHITECTURE.md"
+  ],
+  "scripts": {
+    "test": "node test/validate.cjs && node test/smoke.mjs && node test/host.mjs && node test/client.mjs && node test/wake.mjs && node test/state.mjs && node test/effects.mjs && node test/store.mjs && node test/mandate.mjs"
+  },
+  "devDependencies": {
+    "js-yaml": "^4.3.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

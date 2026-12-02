@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Poor Agent",
+    "description": "Split work into tickets and run each in an isolated Worker Session, while the Router dispatches, aggregates, and follows up."
+  }
+}

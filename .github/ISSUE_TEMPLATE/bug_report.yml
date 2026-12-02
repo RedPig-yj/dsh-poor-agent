@@ -1,0 +1,125 @@
+name: Bug 报告
+description: 报告可复现的问题（崩溃、卡住、工单状态异常、界面错乱等）
+title: "[Bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。报之前请先做两件事：
+
+        1. 看一眼 [FAQ](https://github.com/red-pig/dsh-poor-agent#faq)（尤其是「不派单 / 卡住 / 卸载」相关条目）；
+        2. 把日志里的**用户名、API key、token、会话内容**删掉再贴上来。
+
+        如果涉及安全问题（权限绕过、越权读文件等），**不要开 issue**，请走
+        [Security Advisory](https://github.com/red-pig/dsh-poor-agent/security/advisories/new)。
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: 插件管理器里显示的版本，或 `package.json` 的 `version`
+      placeholder: 0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本
+      description: 在 DSH「关于 / 设置」里能看到；不确定就写 `unknown`
+      placeholder: 例如 0.4.x，或 unknown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (x64)
+        - 其它（在下方补充）
+    validations:
+      required: true
+
+  - type: input
+    id: node
+    attributes:
+      label: Node.js 版本
+      description: DSH 内置运行时即可，写你在终端 `node --version` 看到的版本；不确定可留空
+      placeholder: v22.14.0
+
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: 安装方式
+      options:
+        - 插件管理器（npm 包名）
+        - 插件管理器（本地目录）
+        - 手动改 profile 的 package.json
+        - 从源码 tag 自行打包
+        - 其它
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请写成别人能照着做的步骤序列，从「重启 DSH 之后」开始
+      placeholder: |
+        1. 新建会话，预设选「Poor Agent 主控（Router）」
+        2. 发一句：把 src 目录的 lint 问题修掉，拆成 3 张工单
+        3. 第 2 张工单的 Worker 在 running 状态停住，10 分钟没有新汇报
+        4. 点「关闭工单」后状态回到 running
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 有报错就贴完整错误文本（不要只贴截图）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 复现频率
+      options:
+        - 每次都能复现
+        - 偶尔（附大致概率）
+        - 只出现过一次
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 状态片段
+      description: |
+        有用的位置（相对插件数据目录 `~/.dsh/super-agent`）：
+        - `host-rpc.json`：前台状态接口是否注册成功
+        - `client-log.jsonl`：界面加载链路
+        - `wake-log.jsonl`：唤醒注入记录
+        - `tickets.json`：工单快照（可只贴相关工单）
+        贴之前请删掉路径中的用户名与任何凭据。
+      render: shell
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 截图、录屏、插件列表输出、是否改过配置等；没有可留空

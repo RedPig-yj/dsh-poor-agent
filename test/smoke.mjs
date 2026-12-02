@@ -1,0 +1,139 @@
+import { tmpdir } from 'node:os'
+import { mkdtempSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import * as plugin from '../index.js'
+
+const storeDir = mkdtempSync(path.join(tmpdir(), 'sa-smoke-'))
+
+function makeCtx(withSubagents = true) {
+  const tools = new Map()
+  const ctx = {
+    tools: {
+      register(def) {
+        if (!def || typeof def.name !== 'string') throw new Error('bad tool definition')
+        tools.set(def.name, def)
+        return () => tools.delete(def.name)
+      },
+    },
+    effect(fn) {
+      const dispose = fn()
+      return () => { if (typeof dispose === 'function') dispose() }
+    },
+    on() { return () => {} },
+    get() { return undefined },
+    subagents: withSubagents ? {
+      started: [],
+      async startActivation(spec) {
+        this.started.push(spec)
+        return { childId: 'session-' + spec.name, name: spec.name, result: Promise.resolve({ status: 'completed' }) }
+      },
+      async sendMessage() { return true },
+      async interrupt() { return true },
+    } : undefined,
+  }
+  return { ctx, tools }
+}
+
+const results = []
+async function check(name, fn) {
+  try { await fn(); results.push('ok: ' + name) } catch (e) { results.push('FAIL: ' + name + ' -> ' + e.message) }
+}
+
+const { ctx, tools } = makeCtx()
+await plugin.apply(ctx, { role: 'router', maxWorkers: 2, workerPreset: 'super-agent-worker', storeDir })
+await check('router registers 9 tools', () => {
+  const want = ['ticket_create', 'ticket_send', 'ticket_list', 'ticket_get', 'ticket_close', 'ticket_retry', 'deliver_file', 'memory_read', 'memory_save']
+  const got = [...tools.keys()]
+  if (JSON.stringify(got.sort()) !== JSON.stringify(want.sort())) throw new Error('got ' + got.join(','))
+})
+await check('tool params are standard object schemas', () => {
+  for (const [name, def] of tools) {
+    const p = def.parameters
+    if (!p || p.type !== 'object' || !p.properties) throw new Error(name + ' parameters not object schema')
+  }
+})
+await check('ticket_create validates missing args', async () => {
+  const def = tools.get('ticket_create')
+  let failed = false
+  try { await def.execute({}, { agent: { id: 'router' } }) } catch { failed = true }
+  if (!failed) throw new Error('expected error')
+})
+
+const routerExec = { agent: { id: 'router-agent', session: { id: 'router-session' } }, signal: undefined }
+const created = await tools.get('ticket_create').execute(
+  { title: 'smoke test', brief: 'Create smoke.txt with content hello in the workspace.' },
+  routerExec,
+)
+await check('ticket_create returns T- id and starts worker', () => {
+  if (!/T-[a-z0-9]+/.test(created.message)) throw new Error(created.message)
+  if (ctx.subagents.started.length !== 1) throw new Error('no activation')
+  const spec = ctx.subagents.started[0]
+  if (spec.provider !== 'spawn') throw new Error('provider ' + spec.provider)
+  if (spec.agentPreset !== 'super-agent-worker') throw new Error('preset ' + spec.agentPreset)
+  if (spec.maxDepth !== 1) throw new Error('maxDepth ' + spec.maxDepth)
+  if (spec.delivery !== 'parent') throw new Error('delivery ' + spec.delivery)
+})
+
+const list = await tools.get('ticket_list').execute({}, routerExec)
+await check('ticket_list shows T- and running count', () => {
+  if (!/T-[a-z0-9]+/.test(list.message)) throw new Error(list.message)
+  if (!/1\/2/.test(list.message)) throw new Error(list.message)
+})
+const id = created.message.match(/T-[a-z0-9]+/)[0]
+const got = await tools.get('ticket_get').execute({ ticket_id: id }, routerExec)
+await check('ticket_get contains brief', () => {
+  if (!got.message.includes('smoke.txt')) throw new Error(got.message)
+})
+const filled = await tools.get('ticket_list').execute({ limit: 5 }, routerExec)
+await check('ticket_list accepts limit', () => { if (!filled.message) throw new Error('empty') })
+const closed = await tools.get('ticket_close').execute({ ticket_id: id, status: 'done', summary: 'closed by smoke', stop_worker: true }, routerExec)
+await check('ticket_close returns closed message', () => {
+  if (!closed.message) throw new Error('empty')
+})
+let deliverFailed = false
+try { await tools.get('deliver_file').execute({}, routerExec) } catch { deliverFailed = true }
+await check('deliver_file rejects missing path', () => {
+  if (!deliverFailed) throw new Error('expected error')
+})
+const delivered = await tools.get('deliver_file').execute({ path: fileURLToPath(import.meta.url), caption: 'smoke' }, routerExec)
+await check('deliver_file records delivery', () => {
+  if (!delivered.message || !delivered.message.includes('已投递')) throw new Error(delivered.message)
+})
+
+await check('memory_read reports empty memory', async () => {
+  const memory = await tools.get('memory_read').execute({}, routerExec)
+  if (!memory.message.includes('为空')) throw new Error(memory.message)
+})
+await check('memory_save rejects secrets', async () => {
+  let failed = false
+  try { await tools.get('memory_save').execute({ section: '约定', text: 'api_key = sk-1234567890abcdef' }, routerExec) } catch { failed = true }
+  if (!failed) throw new Error('expected error')
+})
+await check('memory_save writes and memory_read returns it', async () => {
+  const saved = await tools.get('memory_save').execute({ section: '常用路径', text: '产物统一放 out/ 目录' }, routerExec)
+  if (!saved.message.includes('已写入')) throw new Error(saved.message)
+  const memory = await tools.get('memory_read').execute({}, routerExec)
+  if (!memory.message.includes('产物统一放 out/ 目录')) throw new Error(memory.message)
+})
+
+const w = makeCtx()
+await plugin.apply(w.ctx, { role: 'worker', storeDir })
+await check('worker registers ticket_report', () => {
+  if (!w.tools.has('ticket_report')) throw new Error([...w.tools.keys()].join(','))
+})
+const report = await w.tools.get('ticket_report').execute(
+  { ticket_id: id, status: 'ready', stage: 'done', summary: 'created smoke.txt' },
+  { agent: { id: 'worker-agent' }, signal: undefined },
+)
+await check('ticket_report updates ticket', () => {
+  if (!report.message) throw new Error('empty')
+})
+const after = await tools.get('ticket_get').execute({ ticket_id: id }, routerExec)
+await check('router sees ready/closed status', () => {
+  if (!after.message) throw new Error('empty')
+})
+
+console.log(results.join('\n'))
+const failed = results.some(r => r.startsWith('FAIL'))
+process.exit(failed ? 1 : 0)

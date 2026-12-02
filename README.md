@@ -1,0 +1,325 @@
+# Poor Agent
+
+> Split work into tickets, run each in an isolated Worker Session in parallel, and let results flow back automatically.
+
+English | [简体中文](README.zh-CN.md)
+
+Poor Agent is an orchestration plugin for DeepSeek Harness (DSH). It does not write code for you — it changes
+*who does the work*. A **Router** session understands the request, cuts it into tickets, and summarizes results.
+Each **Ticket** is executed by its own **Worker Session**, isolated from the Router and from every other ticket,
+and reports back when it is done.
+
+After installing, the preset picker gains **"Poor Agent 主控（Router）"** and the sidebar gains a **"Poor Agent"**
+workbench panel.
+
+---
+
+## Why Poor Agent
+
+A single agent session does everything in one context: every file it reads, every command it runs, every failed
+attempt stays in the transcript. The longer the task, the more three problems show up:
+
+- **Context rot.** Dozens of file reads and command outputs push the actual requirement out of focus.
+- **The session is occupied.** While one long task runs, you cannot ask anything else in that conversation.
+- **Work queues up.** Three unrelated investigations still run one after another.
+
+Poor Agent separates orchestration from execution:
+
+| | One agent, serially | Poor Agent |
+| --- | --- | --- |
+| Router context | Soaked in execution noise | Requirements, ticket summaries, verdicts only |
+| During a long task | Session is blocked | Dispatches, replies immediately, stays available |
+| Multiple tasks | Queued | Up to 5 Workers in parallel by default |
+| Failure handling | Retry in the same context | Retry the ticket alone, at most twice |
+| Traceability | One long chat log | Per-ticket status, stage, report history, mandate |
+| Deliverables | Scattered in chat | Ticket summary + `deliver_file` records |
+
+The trade-off is real: decomposition and reporting have fixed overhead. **On small tasks Poor Agent is slower**
+(median wall time about 1.44× a single session) while using far fewer tokens (about 26%). The payoff appears when
+the task is long, parallelizable, and the Router does not have to solve it up front — on the long benchmark it was
+slightly *faster* (0.92×). That is the positioning, not a bug.
+
+> Numbers come from an internal headless A/B benchmark (10 runs per arm, 10/10 pass rate). Small sample:
+> treat them as directional, not as an SLA.
+
+## Features
+
+- **Context isolation** — one Worker Session per ticket; it sees only the ticket brief, never the Router transcript.
+- **Parallel execution** — 5 Workers by default, configurable from 1 to 8.
+- **Event-driven wake-up** — when a Worker reports or ends, the Router receives a `[worker_report]` card and wakes up.
+  No polling, no sleeping, no waiting in the Router.
+- **Resumable tickets** — when a Worker reports `waiting`/`blocked`, the question reaches you; your answer goes back
+  to the same Worker with `ticket_send`, without rebuilding context.
+- **Durable state** — tickets live in SQLite (`state.db`) with a `tickets.json` export; they survive a DSH restart.
+- **Slot accounting** — only running tickets occupy a concurrency slot; waiting, blocked, and ready tickets release it
+  immediately, so "waiting for a human" never blocks new dispatches.
+- **Retry with a budget** — `ticket_retry` restarts a Worker from the original brief, at most twice per ticket.
+- **Mandates and review** — each ticket carries an authorization record; only a human can revoke it, and a permission
+  change puts affected tickets into review before more work can be dispatched.
+- **Workbench** — pinned Router chat, live ticket tree, inline approval cards, delivered files, workflow switching,
+  shared memory.
+- **No runtime dependencies** — storage uses Node's built-in `node:sqlite`, with an automatic JSON fallback.
+
+## Requirements and compatibility
+
+| Item | Requirement |
+| --- | --- |
+| DSH | Desktop / web build with `dsh.client` and Connection RPC. Minimum version: not pinned yet |
+| Node | 22.5 or newer for `node:sqlite`; without it the plugin falls back to JSON storage |
+| OS | Windows, macOS, Linux. Workers use PowerShell on Windows and bash elsewhere |
+| Workbench | Requires the web UI; in headless mode wake-ups degrade to `agents.followup` and the panel is unavailable |
+| Multiple instances | Not supported. Two DSH processes writing the same `storeDir` is out of scope |
+
+## Installation
+
+### From npm (recommended)
+
+1. Open DSH → **Settings → Plugins**.
+2. Search for `dsh-poor-agent` and install it.
+3. **Restart DSH.** Host-side tools, the state endpoint, and the presets load at startup; hot reload is not enough.
+4. Refresh the page. The **"Poor Agent"** sidebar entry means it is live.
+
+> The plugin ships as a bundle (`dsh.bundle.patch` + `dsh.client`). Installation inserts two presets and a host row;
+> you do not edit `cordis.patch.yml` by hand.
+
+### From a local directory (development)
+
+Use the plugin manager's "install local bundle" and point it at the repository root. After editing `index.js`,
+`client.js`, or `cordis.patch.yml`, toggle the plugin off and on, restart DSH, then refresh the page.
+
+### Post-install check
+
+1. Create a session and pick the **Poor Agent 主控（Router）** preset.
+2. Confirm the tool list contains `ticket_create`, `ticket_list`, `ticket_get`, `ticket_close`, `ticket_retry`,
+   `ticket_send`, `deliver_file`, `memory_read`, `memory_save`.
+3. Send: `Create a test ticket: write hello.txt with content "hello" in the current directory, then report.`
+4. Expect an immediate "Dispatched T-xxx" reply, a child session named `worker-t-xxx`, and a summary back in the
+   Router once the Worker finishes.
+
+## Quick start
+
+The minimal reproducible flow, in four steps:
+
+```
+1. New session → preset "Poor Agent 主控（Router）"
+2. Ask for something, e.g.
+   "Document the API in docs/ in English, and rewrite the install section of the README; check links in both."
+3. The Router decides it is worth splitting → ticket_create ×2 → replies "Dispatched T-xxx / T-yyy" immediately
+4. Two Workers run in parallel, each calling ticket_report(progress) …
+   → on completion the host injects a [worker_report] card and wakes the Router
+   → the Router summarizes, closes the tickets, and delivers artifacts with deliver_file
+```
+
+A typical exchange (illustrative; ticket IDs are random):
+
+```
+You    : Rewrite the README install section, and translate the docs/ API notes into English.
+Router : Dispatched T-abc123xyz (README install) and T-def456uvw (API notes). I'll report when they finish.
+         (turn ends — you can keep asking other things)
+...
+[worker_report] T-abc123xyz  README install section
+status=ready stage=done
+Rewrote the install section, covering npm and local-directory paths; link check passes.
+...
+Router : Both tickets are done. The install section is rewritten and link-checked; the English API notes are in
+         docs/ and delivered with deliver_file. Want me to fold both changes into one PR?
+```
+
+### When it dispatches (and when it does not)
+
+- Multi-step, parallelizable, long-running, read/write heavy, or context-polluting → ticket.
+- A one-line question, chit-chat, a single step → answered directly, no ticket.
+- If you do not want delegation, say "do it yourself, don't dispatch".
+
+## Core concepts
+
+| Concept | Meaning |
+| --- | --- |
+| **Router** | The session you talk to. It decides whether to dispatch, writes tickets, aggregates, and follows up. It does not do the heavy work. |
+| **Ticket** | The record of one delegation: title, brief, status/stage, Worker session, report history, mandate. |
+| **Worker** | One isolated DSH session per ticket. Sees only the brief; works, reports, ends. It cannot delegate further. |
+| **Report** | A one-line status written by the Worker via `ticket_report`: `progress/waiting/blocked/ready/failed/dropped` + stage + summary. |
+| **Mandate** | Answers "why is this ticket still allowed to proceed": `basis=user`, `strength=inferred`, the permission version at creation, and whether it was revoked. |
+| **Workflow** | One Router session is one workflow. Separate topics so dispatches and reports do not pile into a single context. |
+| **Delivery** | A file record created by `deliver_file`; previewable and downloadable from the workbench. |
+| **Memory** | `MEMORY.md`: stable, cross-workflow facts (conventions / architecture decisions / common paths / pitfalls). Written only by the Router, deletable by a human. |
+| **Playground** | The free-form canvas on the right of the workbench, for human note-taking only. It takes no part in execution. |
+
+## Ticket state machine
+
+```
+         ticket_create
+               │
+               ▼
+           running ──progress──▶ progress
+               │                    │
+               ├── waiting ─────────┤   (awaiting a human; releases its slot)
+               ├── blocked ─────────┤   (blocked externally; releases its slot)
+               ├── ready ───────────┤   (ready for review; releases its slot)
+               ├── failed ──────────┤
+               └── dropped ─────────┘
+                        │
+                        ▼
+                 done / failed / dropped   (archived by ticket_close)
+```
+
+| Status | Meaning | Occupies a slot | Wakes the Router |
+| --- | --- | --- | --- |
+| `running` | Worker is executing | yes | — |
+| `progress` | Stage progress | yes | no (too noisy) |
+| `waiting` | Needs a human answer | no | yes |
+| `blocked` | Blocked by an external condition | no | yes |
+| `ready` | Result ready for review | no | yes |
+| `done` | Reviewed and archived | no | yes |
+| `failed` | Failed | no | yes |
+| `dropped` | Abandoned | no | yes |
+
+A machine-readable `stageGroup` (`queued` / `working` / `waiting` / `review` / `ended`) drives the colour dots,
+slot counting, and board grouping.
+
+## Tools
+
+Router session:
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `ticket_create` | `title`, `brief`, `cwd?` | Create a ticket and spawn its Worker; the Worker sees only the brief |
+| `ticket_send` | `ticket_id`, `message` | Send a follow-up; an ended Worker is cold-resumed |
+| `ticket_list` | `status?`, `limit?` | The board: status, stage, Worker, last update |
+| `ticket_get` | `ticket_id` | Full ticket: brief, summary, last 8 reports |
+| `ticket_close` | `ticket_id`, `status?`, `summary?`, `stop_worker?` | Archive with `done`/`failed`/`dropped` |
+| `ticket_retry` | `ticket_id` | Restart from the original brief; at most 2 attempts |
+| `deliver_file` | `path`, `caption?` | Deliver a local file to the workbench, ≤ 512 MB per file |
+| `memory_read` | — | Read shared memory |
+| `memory_save` | `section`, `text` | Add one entry: four fixed sections, one line ≤ 200 chars, max 40 entries |
+
+Worker session:
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `ticket_report` | `ticket_id`, `status`, `summary`, `stage?` | Report status and results; the Worker's only way to affect the board |
+
+## Configuration
+
+The `config` block on the bundle row (defaults are usually fine):
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `role` | `router` / `worker` / `host` | `router` | Which half to load. The bundle inserts all three; users normally do not touch this |
+| `maxWorkers` | integer 1–8 | `5` | Concurrent Worker limit; `ticket_create` fails fast when exceeded |
+| `workerPreset` | string | `super-agent-worker` | Preset id used for new Workers |
+| `storeDir` | string | `~/.dsh/super-agent` | Where tickets, memory, and logs live (`$DSH_HOME` wins when set) |
+| `wakeMergeMs` | integer 50–60000 | `3000` | Wake-card merge window; cards raised inside it are injected as one message |
+
+> Note: the table lists **code defaults**. The Router preset shipped in the bundle sets
+> `wakeMergeMs: 5000` explicitly, so out of the box the merge window is 5 seconds — edit the
+> preset to change it; changing the code default does not affect an installed preset.
+
+Example:
+
+```yaml
+- id: super-agent
+  name: dsh-poor-agent
+  config:
+    role: router
+    maxWorkers: 5
+    workerPreset: super-agent-worker
+    wakeMergeMs: 3000
+```
+
+## Data and storage
+
+Everything under `storeDir` (default `~/.dsh/super-agent`):
+
+| File | Purpose |
+| --- | --- |
+| `state.db` | Source of truth: SQLite via `node:sqlite` (WAL, single-writer transactions); a `journal` table records each save/import/corrupt event |
+| `tickets.json` | Read-only export for the board, scripts, and tests; external edits are detected and re-imported |
+| `effects.json` | Durable side-effect queue (wake injection); retries back off 2s/6s/18s/60s/180s, then marks the item `dead` |
+| `MEMORY.md` | Shared memory: four fixed sections, max 40 entries / 16 KB |
+| `wake-log.jsonl` | One line per wake attempt with `ok` / `channel` / `error` |
+| `host-rpc.json` | Host state endpoint registration; `ok: true` means the workbench has data |
+| `client-log.jsonl`, `client-graph.json` | Client registration and diagnostics |
+
+## The workbench
+
+Open **"Poor Agent"** in the sidebar:
+
+- **Left** — chat with the pinned Router session: stop the current turn, streaming output, tool calls as grey lines,
+  jump-to-turn timeline, and "open full conversation".
+- **Right** — status counters and a live ticket tree. Open a ticket for its stage, Worker, summary, recent reports,
+  and a link into the Worker session itself.
+- **Approvals** — tool permission requests from the Router or a Worker appear as cards; allow once or deny.
+  Per-ticket permission (`read-only` / `workspace-write` / `danger-full-access`) can also be changed there.
+- **Deliveries** — files sent with `deliver_file` are listed chronologically with preview/play/download.
+- **Workflows** — separate Router sessions per topic; chat and tickets follow the selected workflow.
+- **Shared memory** — view and delete entries at the bottom of the board.
+- **Ticket actions** — open a ticket for its full history, then close, retry, or delete the record (running tickets must be closed first).
+- **Approval expiry** — unanswered permission cards are cancelled after 30 minutes and the Worker is released.
+- **Delivery history** — the board keeps the latest 200 delivery records and shows the latest 50.
+- **Local-only workbench state** — the canvas lives in browser localStorage (`dsh.super-agent.canvas.v1`); workflow titles live under `sessions` in `tickets.json`.
+
+On first open, if no session is bound yet, the workbench creates and binds a Router-preset session automatically.
+
+## Limitations
+
+- **No external event sources.** No GitHub, Feishu, or cron triggers; it acts when you speak or when a card wakes it.
+- **Workers cannot delegate** (`maxDepth: 1`), which keeps the tree one level deep by design.
+- **Single machine, single process.** No multi-instance coordination; a shared `storeDir` across machines is unsupported.
+- **A mandate is not a sandbox.** It governs whether the Router may push a ticket further, not what a Worker can touch.
+  The real boundary is DSH's sandbox and permission presets.
+- **Approvals are not durable.** Pending requests lapse after a restart; the Worker follows its suspended policy.
+- **Auto-archive relies on `subagent/end`.** If the event is missing or the Worker never reports, close the ticket manually.
+- **The workbench polls** (2s panel, 0.7s chat). The Router itself never polls.
+
+## FAQ
+
+**1. Will this blow up my token bill?**
+Usually the opposite. The Router no longer carries dozens of file reads, and total tokens came out around 26% of a
+single-session run. Two caveats: decomposition has a cost (writing briefs, reading reports), and each Worker spends
+its own tokens. Small tasks are also slower in wall time (about 1.44×). **Do not dispatch short tasks.**
+
+**2. How many Workers can run at once?**
+5 by default, configurable 1–8 (DSH allows 8 subagents per tree). Only `running` and `progress` occupy a slot;
+`waiting`, `blocked`, and `ready` release it immediately, so a pending human answer never blocks new work.
+Exceeding the limit makes `ticket_create` fail with an explicit message.
+
+**3. What happens when a ticket fails?**
+The Router gets a card. For recoverable failures (flaky environment, timeout, a missing step) use `ticket_retry`,
+which restarts the Worker from the original brief — at most twice per ticket; beyond that, open a new ticket.
+Never retry to bypass a decision the user already rejected. If a Worker forgets to report, `subagent/end` archives
+the ticket anyway.
+
+**4. Does it work offline?**
+The plugin makes no outbound network requests; tickets, memory, and logs stay in the local `storeDir`.
+Model calls are still whatever DSH is configured to use — fully offline operation requires your own local model,
+which is outside this plugin's scope.
+
+**5. How is this different from a normal agent?**
+A normal agent is one session, one context, start to finish. Poor Agent is one Router plus N isolated execution
+sessions. The difference is not the model but where context boundaries sit: execution noise stays in the Worker,
+and the Router only sees conclusions. The costs are the dispatch/summary overhead and the fact that the Router
+deliberately does not pre-solve the task.
+
+**6. How do I uninstall it, and will my tickets be deleted?**
+Remove the plugin in the DSH plugin manager and restart. Ticket data lives in `~/.dsh/super-agent` and is **not**
+deleted by uninstalling; remove that directory yourself once you are sure. The playground canvas is stored in
+browser localStorage — clear site data to drop it.
+
+**7. Can a Worker see my earlier conversation?**
+No. A Worker receives only the ticket's `brief` and `cwd`. That is exactly what makes context isolation possible,
+and why the brief must be self-contained: goal, scope, constraints, acceptance criteria, relevant files and commands.
+
+**8. Will it dispatch tickets on its own?**
+The Router preset defines the rule: multi-step, parallelizable, long, or read/write-heavy work gets a ticket;
+quick questions are answered directly. If you do not want delegation, say "do it yourself, don't dispatch".
+Every dispatch is announced ("Dispatched T-xxx") before the Router yields the turn.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md); architecture notes live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For security issues, follow [SECURITY.md](SECURITY.md) and report privately —
+do not open a public issue. This project follows [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+## License
+
+[MIT](LICENSE) © 2026 red-pig

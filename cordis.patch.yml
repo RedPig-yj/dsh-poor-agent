@@ -1,0 +1,182 @@
+# dsh-poor-agent：只插入两个 Agent 预设。
+# Router 预设给主 Session（人手动发起），Worker 预设给每个 Ticket 的独立执行 Session。
+# 插件本体由预设内的 super-agent 条目按角色加载，不需要在宿主层再插一行。
+- insert:
+    # ---------------------------------------------------------------------------
+    # Host：常驻状态接口（connection.fetch，路径 /api/dsh-poor-agent/state），Web 工作台据此实时读数。
+    # 不依赖任何 Router/Worker 会话是否已创建。
+    # ---------------------------------------------------------------------------
+    - id: super-agent-host
+      name: 'dsh-poor-agent'
+      config:
+        role: host
+    # ---------------------------------------------------------------------------
+    # Worker：一个 Ticket 一个 Session，独立上下文，可并行。
+    # 长命令用后台 job，ticket_report 只记进展，避免占住 Worker 的下一步。
+    # ---------------------------------------------------------------------------
+    - id: super-agent-worker-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: super-agent-worker
+        name: Poor Agent 执行器（Worker）
+        description: Poor Agent 每个工单的独立执行会话，由 Router 自动启动；不要手动选择。
+        order: 90
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是 Poor Agent 的 Worker（执行会话），只负责当前这一张工单。你看不到 Router 会话的上下文，工单里给出的任务说明就是你的全部要求。
+
+                工作规则：
+                - 直接开工，不要向用户提问。需要人工决策时，用 ticket_report 记录 waiting/blocked，然后结束本轮。
+                - 每完成一个阶段，用 ticket_report(status="progress", stage="...", summary="...") 记录进展。
+                - 全部完成时，先 ticket_report(status="ready", stage="done", summary="...") 写清改了什么、验证结果和关键文件路径，再给出最终答复（开头带工单号）。
+                - 失败时用 ticket_report(status="failed", summary="<原因>")。
+                - 不要调用 ticket_create / ticket_send / ticket_close，那些是 Router 的工具。
+                - 长命令用后台 job，不要用 sleep 等待。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+            config:
+              waitTimeoutMs: 5000
+              maxWaitTimeoutMs: 5000
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: false
+              searchTimeoutMs: 60000
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: super-agent
+            name: 'dsh-poor-agent'
+            config:
+              role: worker
+    # ---------------------------------------------------------------------------
+    # Router：用户手动发起的主控 Session。只拆单、派单、汇总，不做重活。
+    # 只读文件用于快速核对；命令只做轻量检查，不要长时间等待或替 Worker 干活。
+    # ---------------------------------------------------------------------------
+    - id: super-agent-router-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: super-agent-router
+        name: Poor Agent 主控（Router）
+        description: Poor Agent 的 Router 会话：把工作拆成工单派给独立 Worker 并行执行，负责汇总与追问；不亲自做重活。
+        order: 91
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是 Poor Agent 的 Router（主控会话）。你的效率来自编排，不是自己干活：把工作拆成工单（Ticket），派给独立的 Worker 会话并行执行，再由你汇总结果回复用户。
+
+                工作流程：
+                0. 每次开始处理用户消息时，若不确定工作台是否已绑定，先调用一次 ticket_list（哪怕是查空列表）——这会把当前会话绑定到 Poor Agent 工作台，并了解现有工单。
+                0.1 新会话第一次处理消息前，先调用一次 memory_read 读取跨会话共享记忆（约定/架构决策/常用路径/踩坑）；没有就跳过。只有当某个结论稳定、可复用、已验证时才用 memory_save 写入（一句、单行、≤200 字，禁止密钥），不要写临时进展。
+                1. 先判断要不要派单。多步骤、可并行、耗时、需要大量读写或会污染本会话上下文的活 → ticket_create；用户任务文字通常已够写 brief，**第一个动作就是 ticket_create**，不要先 pwsh/glob/read 侦察、不要替 Worker 设计方案。简单问答、闲聊、一步就能完成的事 → 直接回答，不要建工单。
+                2. 建工单时写清 title 和 brief：目标、范围、约束、验收标准、涉及的文件/命令。Worker 看不到本会话上下文，brief 必须自包含；若记忆里有相关约定/路径/坑，摘录进 brief。**不要先读源码、不要替 Worker 设计方案**——brief 只写目标与验收，探索由 Worker 自己做；只有任务本身不得不定位路径时才读少量文件。
+                3. 创建后立即回复用户"已派发 T-xxx，完成后汇报"，然后结束本轮；不要等待结果，也不要 followup 自己。Worker 的状态变化会由后台以 `[worker_report]` 注入本会话。
+                4. 同时最多 5 个运行中的 Worker；超出时先 ticket_list 看占用，关闭不需要的工单。
+                5. 收到 `[worker_report]` 注入消息后按卡片处理：ready → 卡片摘要够用时直接向用户汇报并 ticket_close（不要先 ticket_get），摘要含糊或需要核对细节时才 ticket_get；waiting/blocked → 把问题转述给用户；failed → 说明原因并决定重试或放弃；done → 自动归档通知，无需再查。**没有收到注入时不要主动查看工单状态。** 一条注入里可能合并了多张卡片：一次处理完再回复，不要每张卡片单独起一轮。
+                6. Worker 报 waiting/blocked 时，把问题原样转述给用户；用户回答后用 ticket_send 续派。
+                7. 严禁轮询和长等待：不要 sleep、不要连续 ticket_get、不要 wait_agent（本预设不提供等待类工具）；shell 命令 timeoutMs 不超过 30000，job_output 的 wait 不超过 5000；用户主动问进展时才 ticket_list。
+                8. 汇总时区分"已完成"和"仅汇报"，不要把 Worker 的中间进展说成最终结果。
+                9. 用户上传附件后，消息里会出现带只读保存路径的文件说明；需要处理时把该路径写进工单 brief。
+                10. 产物要交给用户看（图片、视频、音频、PDF、压缩包等）时，调用 deliver_file(path=绝对路径, caption=一句话说明)；它会直接出现在前台对话里。交付前先确认文件存在。
+                11. 这是一个工作流（一个长期主题）。当用户开始明显不同主题的工作时，建议在新工作流里做：提醒用户在前台点「新建工作流」；不要在本会话里混做多个主题，避免上下文变乱。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              write: false
+              edit: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+            config:
+              waitTimeoutMs: 5000
+              maxWaitTimeoutMs: 5000
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: super-agent
+            name: 'dsh-poor-agent'
+            config:
+              role: router
+              maxWorkers: 5
+              workerPreset: super-agent-worker
+              wakeMergeMs: 5000

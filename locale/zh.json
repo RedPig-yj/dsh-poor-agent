@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Poor Agent",
+    "description": "把工作拆成工单，派给独立 Worker 会话并行执行，结果自动回流：Router 只负责拆单、汇总与追问。"
+  }
+}

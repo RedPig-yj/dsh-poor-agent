@@ -1,0 +1,45 @@
+# 依赖
+node_modules/
+.pnpm-store/
+
+# 本地备份与脱敏快照（开发时产生，绝不入库）
+*.bak-*
+*.keep-sanitized
+*.before-*
+
+# 插件市场 / 本地安装缓存
+.dsh-market/
+.plugin-manager/
+
+# 构建产物与运行输出
+output/
+dist/
+*.tgz
+
+# 运行时数据（插件默认写在 ~/.dsh/super-agent，这里是本地调试时落进仓库的兜底）
+state.db
+state.db-*
+tickets.json
+effects.json
+wake-log.jsonl
+client-log.jsonl
+host-rpc.json
+client-graph.json
+MEMORY.md
+
+# 日志
+*.log
+logs/
+
+# 临时脚本与草稿
+tmp/
+temp/
+scratch/
+*.tmp
+*.tmp.*
+
+# 环境变量与系统垃圾
+.env
+.env.*
+.DS_Store
+Thumbs.db

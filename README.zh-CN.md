@@ -1,0 +1,308 @@
+# Poor Agent
+
+> 把工作拆成工单，交给独立的 Worker 会话并行执行，结果自动回流。
+
+[English](README.md) | 简体中文
+
+Poor Agent 是 DeepSeek Harness（DSH）的编排插件。它不替你写代码，而是改变「谁来做」：
+一个 **Router 主控会话** 负责理解需求、拆工单、汇总结果；每张 **Ticket（工单）**
+由一个独立的 **Worker 会话** 执行，彼此互不干扰，完成后自动把结果送回主控。
+
+安装后，预设选择器里会多出 **「Poor Agent 主控（Router）」**，侧栏会多出 **「Poor Agent」** 前台工作台。
+
+---
+
+## 为什么用它
+
+一个普通 agent 会话是从头做到尾的：读到的东西、跑过的命令、失败的尝试，全部堆在同一段上下文里。
+任务一长，就会同时出现三个问题：
+
+- **上下文越跑越脏**：几十次文件读取和命令输出把真正重要的需求挤到后面，模型开始忘事。
+- **人被任务占住**：一个耗时任务在跑，你就不能在同一会话里继续问别的事。
+- **任务只能排队**：三个互不相关的调研，也只能一个接一个。
+
+Poor Agent 把「编排」从「执行」里拆出来：
+
+| | 单个 agent 串行做 | Poor Agent |
+| --- | --- | --- |
+| 主控上下文 | 混入所有执行噪音 | 只保留需求、工单摘要、验收结论 |
+| 长任务期间 | 会话被占住 | 派单后立即回复，可继续对话 |
+| 多任务 | 排队 | 默认 5 个 Worker 并行 |
+| 失败处理 | 在同一上下文里反复重试 | 单独重试，最多 2 次，不污染主控 |
+| 过程可追溯 | 只有一段聊天记录 | 每张工单有状态、阶段、汇报历史、授权记录 |
+| 结果交付 | 散落在对话里 | 工单摘要 + `deliver_file` 交付记录 |
+
+代价也要说清楚：拆单和回流有固定开销。**小任务上 Poor Agent 更慢**（实测中位耗时约为单会话的 1.44 倍），
+省下的是 token（约为单会话的 26%）和主控上下文。**任务足够长、可拆、且主控不必预先解题时，收益才明显**——
+在长任务基准里它反而略快（0.92 倍）。这不是缺陷，是定位。
+
+> 数据来自内部的 headless 对照实验（每行为 10 次运行、通过率均 10/10）。样本量有限，请当成方向参考，不是 SLA。
+
+## 特性
+
+- **上下文隔离**：一张工单一个 Worker 会话，只看到工单里的任务书（brief），看不到主控的聊天记录。
+- **并行执行**：默认 5 个 Worker 同时跑（可配 1–8）。
+- **事件驱动回流**：Worker 汇报或会话结束时，主控会收到一张 `[worker_report]` 卡片并被唤醒；主控不轮询、不 sleep、不等待。
+- **可续派**：Worker 报 `waiting`/`blocked` 时，问题转到你面前；你回答后，同一张工单、同一个 Worker 接着干，不必重建上下文。
+- **状态落盘**：工单存在 SQLite（`state.db`），另导出 `tickets.json`；重启 DSH 后仍在。
+- **工位管理**：只有真正在跑的工单占用并发名额；等人工、待验收、阻塞的工单会立刻让出工位。
+- **失败可重试**：`ticket_retry` 用原任务书重开 Worker，每张工单最多 2 次尝试。
+- **授权与复核**：每张工单带一张授权凭证（Mandate）；只有人能在前台撤销，权限变更后需人工确认才能继续派活。
+- **前台工作台**：固定 Router 会话的聊天窗 + 实时工单树 + 权限申请卡片 + 交付文件 + 工作流切换 + 共享记忆。
+- **零额外依赖**：插件本身不拉运行时依赖，存储用 Node 内置 `node:sqlite`（不可用时自动回退 JSON）。
+
+## 环境与兼容性
+
+| 项目 | 要求 |
+| --- | --- |
+| DSH | 桌面端 / Web 端（带 `dsh.client` 与 Connection RPC 的版本）。具体最低版本号：尚未锁定 |
+| Node | 22.5 及以上（`node:sqlite` 需要；缺失时插件自动回退到 JSON 存储） |
+| 操作系统 | Windows / macOS / Linux；Windows 下 Worker 使用 PowerShell 工具，其它平台用 bash |
+| 前台面板 | 需要 Web 端 UI；headless 场景下唤醒会降级为 `agents.followup`，工作台不可用 |
+| 多实例 | 不支持。同一 `storeDir` 被两个 DSH 同时写不在支持范围内 |
+
+## 安装
+
+### 从 npm 安装（推荐）
+
+1. 打开 DSH → **设置 → 插件**。
+2. 搜索包名 `dsh-poor-agent` 并安装。
+3. **重启 DSH**。Host 侧的工具、状态接口和预设只在启动时加载，热重载不生效。
+4. 刷新页面：侧栏出现 **「Poor Agent」** 即安装成功。
+
+> 插件以 bundle 形式发布（`dsh.bundle.patch` + `dsh.client`），安装时会自动插入两个预设和一个 Host 行，
+> 不需要你手改 `cordis.patch.yml`。
+
+### 从本地目录安装（开发自测）
+
+在插件管理器里选择「安装本地 bundle」，指向仓库根目录即可。改完 `index.js` / `client.js` /
+`cordis.patch.yml` 后，需要先在插件管理器里把插件关掉再打开，然后重启 DSH、刷新页面。
+
+### 安装后自检
+
+1. 新建会话，预设选 **Poor Agent 主控（Router）**。
+2. 确认工具列表里有 `ticket_create`、`ticket_list`、`ticket_get`、`ticket_close`、`ticket_retry`、
+   `ticket_send`、`deliver_file`、`memory_read`、`memory_save`。
+3. 发一句：`建一个测试工单：在当前目录写 hello.txt，内容为 hello，完成后报告。`
+4. 预期：Router 立刻回你「已派发 T-xxx」，随后出现一个名为 `worker-t-xxx` 的子会话；
+   Worker 完成后，主控收到卡片并汇总。
+
+## 快速开始
+
+最小可复现流程（四步）：
+
+```
+1. 新建会话 → 预设「Poor Agent 主控（Router）」
+2. 提需求，例如：
+   "把 docs/ 下的接口说明补成英文，同时把 README 的安装段落改清楚；两边都跑一遍链接检查。"
+3. Router 判断值得拆单 → ticket_create ×2 → 立即回复"已派发 T-xxx / T-yyy"
+4. 两个 Worker 并行干活，各自 ticket_report(progress) …
+   → 完成后 Host 注入 [worker_report] 卡片唤醒 Router
+   → Router 汇总、ticket_close 归档、把产物 deliver_file 给你
+```
+
+一次典型的对话长这样（示意，工单号是随机的）：
+
+```
+你   ：帮我把 README 的安装段落改清楚，再把 docs/ 的接口说明补成英文。
+Router：已派发 T-abc123xyz（README 安装段）、T-def456uvw（接口说明英文化），完成后汇报。
+       （本轮结束，你可以继续问别的事）
+...
+[worker_report] T-abc123xyz  README 安装段
+status=ready stage=done
+改写了安装小节，补了 npm 与本地目录两种方式；链接检查通过。
+...
+Router：两张工单都完成了。README 安装段已改写并通过链接检查；接口说明英文版在 docs/ 下，
+       已用 deliver_file 交付。需要我把两处改动合成一个 PR 吗？
+```
+
+### 什么时候该派单
+
+- 多步骤、可拆分、耗时长、需要大量读写、会污染主控上下文 → 派单。
+- 一句话问答、闲聊、单步操作 → Router 直接回答，不建工单。
+- 你想让它别拆：明说「直接做，不要派单」。
+
+## 核心概念
+
+| 概念 | 含义 |
+| --- | --- |
+| **Router（主控）** | 你直接对话的会话。只做四件事：判断要不要派、写工单、汇总、追问。不亲自做重活。 |
+| **Ticket（工单）** | 一次委派的记录：标题、任务书（brief）、状态/阶段、Worker 会话、汇报历史、授权凭证。 |
+| **Worker（执行会话）** | 每张工单一个独立 DSH 会话，只看到 brief；干活、汇报、结束。不能再向下委派。 |
+| **Report（汇报）** | Worker 用 `ticket_report` 写回的一行状态：`progress/waiting/blocked/ready/failed/dropped` + 阶段 + 摘要。 |
+| **Mandate（授权凭证）** | 回答「凭什么继续派这活」：`basis=user`、`strength=inferred`、创建时的权限版本、是否被撤销。 |
+| **Workflow（工作流）** | 一个 Router 会话 = 一条工作流。不同主题分开，避免所有派单和汇报挤进同一段上下文。 |
+| **Delivery（交付）** | Router 用 `deliver_file` 投递的文件记录；前台可预览、播放、下载。 |
+| **Memory（共享记忆）** | `MEMORY.md`：跨工作流共享的稳定事实（约定 / 架构决策 / 常用路径 / 踩坑），只由 Router 写入、人可删。 |
+| **Playground（草稿画布）** | 前台右侧的自由画布，只用于人脑辅助记忆，不参与任何执行逻辑。 |
+
+## 工单状态机
+
+```
+         ticket_create
+               │
+               ▼
+           running ──progress──▶ progress
+               │                    │
+               ├── waiting ─────────┤   （等人工；释放工位）
+               ├── blocked ─────────┤   （被阻塞；释放工位）
+               ├── ready ───────────┤   （待验收；释放工位）
+               ├── failed ──────────┤
+               └── dropped ─────────┘
+                        │
+                        ▼
+                 done / failed / dropped   （ticket_close 归档）
+```
+
+| 状态 | 含义 | 占用工位 | 唤醒 Router |
+| --- | --- | --- | --- |
+| `running` | Worker 正在跑 | 是 | — |
+| `progress` | 阶段进展 | 是 | 否（太频繁） |
+| `waiting` | 等人工回答 | 否 | 是 |
+| `blocked` | 被外部条件阻塞 | 否 | 是 |
+| `ready` | 结果可验收 | 否 | 是 |
+| `done` | 已验收归档 | 否 | 是 |
+| `failed` | 失败 | 否 | 是 |
+| `dropped` | 主动放弃 | 否 | 是 |
+
+另有机器可读的 `stageGroup`（`queued` / `working` / `waiting` / `review` / `ended`），
+前台的颜色点、工位统计、看板分组都以它为准。
+
+## 工具
+
+Router 会话：
+
+| 工具 | 参数 | 作用 |
+| --- | --- | --- |
+| `ticket_create` | `title`、`brief`、`cwd?` | 建工单并启动 Worker 会话；Worker 只看到 brief |
+| `ticket_send` | `ticket_id`、`message` | 给 Worker 续派；已结束的会话会被冷恢复 |
+| `ticket_list` | `status?`、`limit?` | 看板：状态、阶段、Worker、更新时间 |
+| `ticket_get` | `ticket_id` | 单张工单全文：brief、摘要、最近 8 条汇报 |
+| `ticket_close` | `ticket_id`、`status?`、`summary?`、`stop_worker?` | 归档，`status` 取 `done`/`failed`/`dropped` |
+| `ticket_retry` | `ticket_id` | 用原 brief 重开 Worker，最多 2 次尝试 |
+| `deliver_file` | `path`、`caption?` | 把本机文件投到前台，单文件 ≤ 512MB |
+| `memory_read` | — | 读共享记忆 |
+| `memory_save` | `section`、`text` | 写一条记忆：四固定分节、单行 ≤ 200 字、上限 40 条 |
+
+Worker 会话：
+
+| 工具 | 参数 | 作用 |
+| --- | --- | --- |
+| `ticket_report` | `ticket_id`、`status`、`summary`、`stage?` | 汇报工单状态与结果；这是 Worker 唯一能影响看板的入口 |
+
+## 配置
+
+bundle 行里的 `config`（一般不用手改，默认值即可用）：
+
+| 键 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `role` | `router` / `worker` / `host` | `router` | 插件加载角色。bundle 会自动插入三行，用户不需要改 |
+| `maxWorkers` | 整数 1–8 | `5` | 同时运行的 Worker 上限；超出时 `ticket_create` 直接报错 |
+| `workerPreset` | 字符串 | `super-agent-worker` | 新 Worker 使用的预设 id |
+| `storeDir` | 字符串 | `~/.dsh/super-agent` | 工单、记忆、日志的落盘目录（`$DSH_HOME` 存在时以其为准） |
+| `wakeMergeMs` | 整数 50–60000 | `3000` | 唤醒卡片合并窗口：窗口内的多张卡片合成一条注入 |
+
+> 注意：上表是**代码默认值**。随包发布的 Router 预设里显式写了 `wakeMergeMs: 5000`，
+> 所以开箱状态下合并窗口是 5 秒；要改就改预设配置，改代码默认值不会影响已装好的预设。
+
+示例（放在 bundle 配置里）：
+
+```yaml
+- id: super-agent
+  name: dsh-poor-agent
+  config:
+    role: router
+    maxWorkers: 5
+    workerPreset: super-agent-worker
+    wakeMergeMs: 3000
+```
+
+## 数据与存储
+
+全部在 `storeDir`（默认 `~/.dsh/super-agent`）下：
+
+| 文件 | 作用 |
+| --- | --- |
+| `state.db` | 唯一真相源：SQLite（Node 内置 `node:sqlite`，WAL，单写事务）；`journal` 表记录每次 save/import/corrupt |
+| `tickets.json` | 只读导出，给看板、脚本、测试用；手工改它会被检测到并重新导入 |
+| `effects.json` | 持久化副作用队列（唤醒注入）；失败按 2s/6s/18s/60s/180s 退避，5 次后标 `dead` |
+| `MEMORY.md` | 共享记忆，四固定分节，上限 40 条 / 16KB |
+| `wake-log.jsonl` | 每次唤醒尝试的 `ok` / `channel` / `error`，排障用 |
+| `host-rpc.json` | Host 状态接口注册结果，`ok: true` 表示前台数据源可用 |
+| `client-log.jsonl` / `client-graph.json` | 前端登记与诊断 |
+
+## 前台工作台
+
+侧栏 **「Poor Agent」** 打开后：
+
+- **左侧**：与固定 Router 会话对话，支持停止本轮、流式输出、工具调用灰行、对话记录跳转；
+  「打开完整对话」可跳回标准会话界面。
+- **右侧**：状态计数 + 实时工单树；点开工单可看阶段、Worker、摘要、最近汇报，并能直接打开 Worker 会话。
+- **权限申请**：Router/Worker 请求工具权限时，面板顶部弹出卡片，可「允许一次」或「拒绝」；
+  工单上还能单独调整 `read-only` / `workspace-write` / `danger-full-access`。
+- **交付文件**：`deliver_file` 投递的图片、视频、音频、文档在这里按时间列出，可预览、播放、下载。
+- **工作流**：不同主题用不同 Router 会话，聊天与工单随工作流切换。
+- **共享记忆**：看板底部逐条查看与删除。
+- **工单操作**：点开可看完整历史，可关闭 / 重试 / 删除记录（运行中的工单需先关闭）。
+- **审批过期**：30 分钟无人处理的权限卡自动取消，并释放 Worker。
+- **交付记录**：看板保留最近 200 条交付记录，面板展示最近 50 条。
+- **本地工作台状态**：画布存在浏览器 localStorage（`dsh.super-agent.canvas.v1`），工作流标题存在 `tickets.json` 的 `sessions` 下。
+
+首次打开若还没绑定会话，前台会自动创建一个 Router 预设会话并绑定。
+
+## 限制与取舍
+
+- **不主动监听外部事件**：不接 GitHub / 飞书 / 定时任务，只在你发消息或被卡片唤醒时行动。
+- **Worker 不能再委派**（`maxDepth: 1`）：避免一条链无限套娃。
+- **单机单进程**：没有多实例协调；两台机器共享一个 `storeDir` 不在支持范围。
+- **授权不是沙箱**：Mandate 只约束「主控还能不能让 Worker 继续」，真正的权限边界仍是 DSH 沙箱与权限预设。
+- **审批不持久**：重启后未处理的权限申请会失效，Worker 按挂起策略处理。
+- **自动归档依赖 `subagent/end` 事件**：事件缺失或 Worker 没汇报时，用 `ticket_close` 手动收尾。
+- **前台是轮询的**：面板 2 秒、聊天 0.7 秒；主控本身不轮询。
+
+## FAQ
+
+**1. 会不会 token 花费暴涨？**
+通常不会，反而更省。主控不再把几十次文件读取塞进自己的上下文，实测总 token 约为单会话的 26%。
+但要注意两点：拆单本身有成本（写 brief、读汇报），单张工单的 Worker 也会独立消耗 token；
+小任务上总耗时还更慢（约 1.44 倍）。**短任务别派单**，直接让 Router 做。
+
+**2. 最多能同时跑几个 Worker？**
+默认 5 个，可配 1–8（DSH subagent 每树 8 个的上限）。只有 `running` / `progress` 占工位：
+`waiting`、`blocked`、`ready` 一出现就释放名额，所以「等用户回答」不会堵住其它派单。
+超出上限时 `ticket_create` 会直接报错，让你先关掉不需要的工单。
+
+**3. 任务失败了怎么办？**
+Worker 报 `failed` 后，主控会收到卡片。可恢复的失败（环境抖动、命令超时、漏了一步）用 `ticket_retry`
+按原 brief 重开 Worker，每张工单最多 2 次；超过就新建工单。用户明确拒绝过的方案不要靠重试绕过。
+Worker 忘了汇报也不会卡死：会话结束时 `subagent/end` 会自动归档。
+
+**4. 能不能离线用？**
+插件不发起任何外部网络请求，工单、记忆、日志都写在本地 `storeDir`。
+但模型调用本身仍由 DSH 配置决定——完全离线需要你自己接本地模型，这不是本插件的能力。
+
+**5. 和普通 agent 到底差在哪？**
+普通 agent 是「一个会话、一段上下文、从头做到尾」；Poor Agent 是「一个主控 + N 个隔离的执行会话」。
+差别不在模型，而在上下文边界：执行噪音留在 Worker 里，主控只看到结论。
+代价是多一层派单/汇总的固定开销，以及你需要接受「主控不会替 Worker 预先解题」。
+
+**6. 怎么卸载？会删我的工单吗？**
+在 DSH 插件管理器里移除插件并重启即可。工单数据在 `~/.dsh/super-agent`，**卸载不会删除**；
+确认不再需要时手动删掉该目录。工作树草稿画布存在浏览器 localStorage，清站点数据即可。
+
+**7. Worker 能看到我之前的对话吗？**
+不能。Worker 只拿到工单的 `brief` 和 `cwd`，看不到主控的聊天记录。所以 brief 必须自包含：
+目标、范围、约束、验收标准、涉及的文件与命令。这也是 Poor Agent 能隔离上下文的原因。
+
+**8. 它会不会自作主张乱派单？**
+Router 的预设里写明了判据：多步骤、可并行、耗时、大量读写的活才派单，简单问答直接答。
+如果你不希望拆，直接说「不要派单，你自己做」。每次派单都会先回你一句「已派发 T-xxx」，不会静默开工。
+
+## 参与贡献
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md)，架构说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下上报，不要开公开 issue。
+行为准则见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 red-pig

@@ -1,0 +1,47 @@
+# Changelog
+
+本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+暂无。
+
+## [0.1.0] - 2026-12-02
+
+首个公开版本。Poor Agent 以 DSH 插件形式发布：Router 主控把工作拆成工单，交给独立的
+Worker 会话并行执行，结果自动回流。
+
+### Added
+
+- **Router / Worker 双预设**：安装后预设选择器出现「Poor Agent 主控（Router）」；每张工单自动启动一个
+  `super-agent-worker` 预设的独立会话（`maxDepth: 1`，Worker 不再向下委派）。
+- **工单工具集**：`ticket_create`、`ticket_send`、`ticket_list`、`ticket_get`、`ticket_close`、
+  `ticket_retry`；Worker 侧 `ticket_report`（`progress` / `waiting` / `blocked` / `ready` / `failed` / `dropped`）。
+- **事件驱动唤醒**：Worker 汇报或会话结束时向 Router 注入 `[worker_report]` 卡片；按 `wakeMergeMs`
+  （代码默认 3000ms，随包 Router 预设为 5000ms）合并、按终态去重，`progress` 不唤醒；注入优先走 `sessionController.prompt`，
+  headless 下降级为 `agents.followup`。
+- **持久化副作用队列**：唤醒先落盘到 `effects.json` 再发送，失败按 2s/6s/18s/60s/180s 退避，
+  5 次后标记 `dead` 并保留现场；进程重启后补发遗留的 pending 唤醒。
+- **工单状态机与工位**：`status` + 机器可读的 `stageGroup`（`queued` / `working` / `waiting` / `review` / `ended`）；
+  等人工、阻塞、待验收的工单立即释放并发名额；`ticket_retry` 用原 brief 重开 Worker，每张工单最多 2 次尝试。
+- **SQLite 存储**：`state.db`（Node 内置 `node:sqlite`，WAL，单写事务）作为唯一真相源；
+  `tickets.json` 作为只读导出，外部修改会按 mtime 重新导入；`journal` 表记录 save / import / corrupt。
+  SQLite 不可用时自动回退 JSON 存储。
+- **工单授权（Mandate）**：每张工单记录 `basis`、`strength`、创建时的权限版本与撤销时间；
+  只有人能在前台撤销；Router 权限变更后工单进入「待复核」，确认后才能继续派发。
+- **前台工作台**：固定 Router 会话的聊天窗（流式输出、停止本轮、工具灰行、对话记录跳转）、
+  实时工单树、状态计数、按工单打开 Worker 会话、工单删除、工作流切换与重命名。
+- **权限审批桥**：Router / Worker 的权限申请直接弹到前台，可「允许一次」或「拒绝」，
+  结果作为 `approval` 阶段汇报写入工单；每张工单可单独切换 `read-only` / `workspace-write` / `danger-full-access`。
+- **文件双向传输**：入站上传（单文件 ≤ 512MB，Router 拿到只读路径写进 brief）；
+  出站 `deliver_file`，前台按类型预览、播放、下载，`deliveries` 最多保留 200 条。
+- **工作流与共享记忆**：工单按 `routerSessionId` 归属工作流；`memory_read` / `memory_save` 维护
+  `MEMORY.md`（四固定分节、单行 ≤ 200 字、上限 40 条 / 16KB、拒收疑似凭据），前台可逐条删除。
+- **工作树草稿画布**：前台右侧自由画布（图形、连线、文字、缩放），仅本地 localStorage，不参与执行逻辑。
+- **离线测试**：`test/` 下 9 个 harness（`validate` / `smoke` / `host` / `client` / `wake` / `state` /
+  `effects` / `store` / `mandate`），不需要 DSH 运行时。
+- **文档**：中英 README、`docs/ARCHITECTURE.md`（架构与原理）、`docs/PLAN-v2.md`（冻结方案）。
+
+[Unreleased]: https://github.com/red-pig/dsh-poor-agent/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/red-pig/dsh-poor-agent/releases/tag/v0.1.0

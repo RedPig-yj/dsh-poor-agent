@@ -1,0 +1,72 @@
+name: 功能建议
+description: 提出新能力、改进现有交互，或指出设计上的问题
+title: "[Feature] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提之前建议先读 [架构说明](https://github.com/red-pig/dsh-poor-agent/blob/main/docs/ARCHITECTURE.md)。
+        有些看着缺的能力是**刻意不做**的（例如 Worker 再往下委派、跨机器派单、自动重试到无限次），
+        文档「设计边界」一节写了原因。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决的问题
+      description: 描述场景与痛点，不要一上来就给方案
+      placeholder: 同时跑 6 张工单时，我看不出哪张卡在等审批……
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 你设想的方案
+      description: 交互怎么变、数据怎么存、失败时怎么退化
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 你试过的替代做法
+      description: 比如现在的 workaround、别的插件、手写脚本
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及范围
+      multiple: true
+      options:
+        - Router 工具（建单 / 派单 / 关闭 / 重试）
+        - Worker 汇报与唤醒
+        - 工单状态机与并发调度
+        - 存储（state.db / tickets.json / journal）
+        - 权限与 Mandate
+        - 前台工作台界面
+        - 文件传输 / 交付
+        - 共享记忆
+        - 文档
+        - 其它
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: 影响面
+      description: 会不会改变现有工单数据格式、工具签名或默认配置？需要迁移吗？
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: willing
+    attributes:
+      label: 参与意愿
+      options:
+        - label: 我愿意提 PR 实现这个功能
+        - label: 我可以帮忙补测试
+        - label: 我可以帮忙写文档
