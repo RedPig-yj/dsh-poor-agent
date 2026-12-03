@@ -42,8 +42,8 @@ async function check(name, fn) {
 
 const { ctx, tools } = makeCtx()
 await plugin.apply(ctx, { role: 'router', maxWorkers: 2, workerPreset: 'super-agent-worker', storeDir })
-await check('router registers 9 tools', () => {
-  const want = ['ticket_create', 'ticket_send', 'ticket_list', 'ticket_get', 'ticket_close', 'ticket_retry', 'deliver_file', 'memory_read', 'memory_save']
+await check('router registers 10 tools', () => {
+  const want = ['ticket_create', 'ticket_send', 'ticket_list', 'ticket_get', 'ticket_close', 'ticket_retry', 'ticket_reuse', 'deliver_file', 'memory_read', 'memory_save']
   const got = [...tools.keys()]
   if (JSON.stringify(got.sort()) !== JSON.stringify(want.sort())) throw new Error('got ' + got.join(','))
 })
@@ -132,6 +132,13 @@ await check('ticket_report updates ticket', () => {
 const after = await tools.get('ticket_get').execute({ ticket_id: id }, routerExec)
 await check('router sees ready/closed status', () => {
   if (!after.message) throw new Error('empty')
+})
+const reused = await tools.get('ticket_reuse').execute(
+  { ticket_id: id, title: 'reuse smoke', brief: 'send a second task to the same worker' },
+  routerExec,
+)
+await check('ticket_reuse starts a new ticket on the same worker', () => {
+  if (!reused.message || !reused.message.includes('T-')) throw new Error(reused.message)
 })
 
 console.log(results.join('\n'))

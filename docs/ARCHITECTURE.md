@@ -103,7 +103,7 @@ dsh-poor-agent/
 一个函数式 Cordis 插件，按 `config.role` 加载三种形态：
 
 - `role: 'host'` — 只注册状态 RPC（`connection.fetch.register`），保证前台在没有 Router 会话时也能读数据；
-- `role: 'router'` — 注册 9 个 Router 工具 + 审批桥 + 唤醒消费者；
+- `role: 'router'` — 注册 10 个 Router 工具 + 审批桥 + 唤醒消费者；
 - `role: 'worker'` — 只注册 `ticket_report`。
 
 ### Web 半（`client.js`）
@@ -132,7 +132,10 @@ ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'super-ag
 | `ended` | `done` / `failed` / `dropped` | 否 |
 
 - 工位上限 = `maxWorkers`（默认 5，可配 1–8）；满时 `ticket_create` 直接抛错，不让主控「先建着等」。
+- 工单分 `ephemeral`（默认，关闭即归档）与 `persistent`（常驻，关闭后留在活跃列表，等人工「释放」归档）；
+  常驻上限 = `maxPersistentWorkers`（默认 3，可配 0–8），超出时 `ticket_create` 报错。
 - `failed/blocked/dropped` 且 `attempts < 2` 的工单可 `ticket_retry`：同 brief 重开 Worker，`attempts += 1`，阶段 `retrying`。
+- `ticket_reuse` 不新建 Worker：校验源工单有 `workerSessionId` 且不在运行中，新工单记 `reusedFrom`，把新 brief 投给原会话。
 - 工单状态不跟随 Worker 会话生命周期；会话结束只触发兜底归档，不覆盖人工状态。
 
 ---
@@ -149,9 +152,12 @@ ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'super-ag
 
 | 优先级 | 通道 | 说明 |
 | --- | --- | --- |
-| 1 | `ctx.sessionController.prompt({ sessionId, content, requestId, mode:'queue' })` | 官方 Remote；内部走 `agent.followup`，带 requestId 去重 |
-| 2 | `ctx.get('agents').get(routerId).followup(message)` | headless 组合没有 sessionController 时使用；消息需 `{ id: uuid, role:'user', content, source }` |
+| 1 | `ctx.sessionController.prompt({ sessionId, content, requestId, mode:'queue' })` | 官方 Remote；内部走 `agent.followup`，带 requestId 去重；带 30s `AbortController` 超时，失败时本次尝试自动降级到通道 2 |
+| 2 | `ctx.get('agents').get(routerId).followup(message)` | headless 组合没有 sessionController（或通道 1 报错/被拒）时使用；消息需 `{ id: uuid, role:'user', content, source }` |
 | 3 | 记录 `unavailable`，等下次事件 | 进程内无可用通道时只丢弃本次卡片，不阻塞 |
+
+`prompt` 的 `signal` 是硬约束：DSH rc.5 起缺省会抛 `this.signal is not defined`（`signal.throwIfAborted()` 回归），
+所以唤醒注入必须显式传 signal；超时/抛错时同一次尝试内降级 `followup`，不浪费一次唤醒机会。
 
 ### 卡片格式
 
@@ -252,9 +258,10 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 
 ### 右：任务面板
 
-- Router 卡片：工作流切换/新建/双击改名/×删除、权限下拉、运行态、槽位占用（used/limit）、状态计数；
+- Router 卡片：工作流切换/新建/双击改名/×删除、权限下拉、运行态、槽位占用（used/limit）、状态计数、Worker 推理强度下拉（default/low/medium/high/max，存进 state 并随新建 Worker 生效）；
 - 权限申请卡片（允许一次 / 拒绝）；
-- 工单树：状态点（蓝执行/黄等待/红失败/绿完成）、阶段、摘要、展开看汇报与 Worker 会话入口、重试（↻）、删除（×）、本 Worker 权限、授权行（有效/待复核/已撤销）；
+- 工单树：状态点（蓝执行/黄等待/红失败/绿完成）、阶段、摘要、展开看汇报与 Worker 会话入口、重试（↻）、删除（×）、本 Worker 权限、授权行（有效/待复核/已撤销）、模式徽标（临时/常驻）、常驻工单的「释放」按钮、展开体的「派新任务」内联表单；
+- 筛选栏：进行中 / 已归档（一次性工单关闭后自动归档，默认列表只显示进行中）；
 - 共享记忆卡片（可折叠、可滚动、逐条删除）；
 - 交付文件胶囊（按工作流分组 → 文件；预览浮窗可拖拽/缩放；删除只删记录）；
 - 草稿画布（图形/颜色/大小/拖动/文字/直线曲线连接/label，localStorage 持久化，不参与工作流）。
@@ -267,12 +274,13 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 
 | 工具 | 用途 |
 | --- | --- |
-| `ticket_create(title, brief, cwd?)` | 建单 + 启动 Worker（并发满则报错） |
+| `ticket_create(title, brief, cwd?, mode?)` | 建单 + 启动 Worker（并发满 / 常驻满则报错）；`mode` 为 `ephemeral`(默认)/`persistent` |
 | `ticket_send(ticket_id, message)` | 给 Worker 追加消息 / 恢复已结束工单（受 Mandate 约束） |
 | `ticket_list(status?, limit?)` | 看板（绑定工作流） |
 | `ticket_get(ticket_id)` | 工单详情 + 最近 8 条汇报 |
-| `ticket_close(ticket_id, status, summary?)` | 关闭工单（done/failed/dropped） |
+| `ticket_close(ticket_id, status, summary?)` | 关闭工单（done/failed/dropped）；一次性工单自动归档 |
 | `ticket_retry(ticket_id)` | 重开失败工单（≤2 次） |
+| `ticket_reuse(ticket_id, title, brief)` | 把新任务派给已有 Worker 会话：沿用上下文，不新建 Worker；被打开销的工单记 `reusedFrom` |
 | `deliver_file(path, caption?)` | 把文件投递到前台交付区 |
 | `memory_read()` / `memory_save(section, text)` | 共享记忆读写 |
 
@@ -286,6 +294,8 @@ Worker 预设只有 `ticket_report(ticket_id, status, summary, stage?)`。
 | `bind` | 绑定当前 Router 会话（可带 title） |
 | `rename-workflow` / `workflow-delete` | 工作流改名 / 删除（含运行中拦截） |
 | `ticket-delete` / `ticket-retry` | 工单删除（运行中拦截）/ 重试 |
+| `worker-release` | 归档常驻工单（附 `ticketId`；仍在运行时尽力中断） |
+| `set-worker-options` | 设置新建 Worker 的推理强度（`reasoningEffort`: low/medium/high/max，空值=默认） |
 | `approval-answer` | 允许一次 / 拒绝 |
 | `set-preset` | 改 Router/Worker 权限（Router 改动会触发待复核） |
 | `mandate-revoke` / `mandate-refresh` | 撤销授权 / 确认继续 |
@@ -321,7 +331,7 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
                  config: { role: router, maxWorkers: 5, wakeMergeMs: 3000 } } ]
 ```
 
-可配项：`role`、`maxWorkers`(1–8)、`workerPreset`、`storeDir`、`wakeMergeMs`(50–60000)。
+可配项：`role`、`maxWorkers`(1–8)、`maxPersistentWorkers`(0–8)、`workerAgentOptions`、`workerPreset`、`storeDir`、`wakeMergeMs`(50–60000)。
 
 ---
 
@@ -372,6 +382,6 @@ headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 - **许可证**：MIT。仓库根有 `LICENSE`，`package.json` 已声明 `license: "MIT"`，版权行 `Copyright (c) 2026 RedPig-yj`。
 - **仓库结构**：本仓库根即插件根。npm 包只带 `index.js`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`README.md`、`README.zh-CN.md`、`docs/ARCHITECTURE.md`（见 `package.json` 的 `files`）；`test/`、`docs/PLAN-v2.md` 与发布记录留在仓库，但不进 npm 包。
 - **命名**：对外名 Poor Agent，npm 包名 `dsh-poor-agent`；`dsh.bundle.patch` 与 `dsh.client` 声明保持不变。存储目录仍为 `~/.dsh/super-agent`，这是已安装用户的兼容约定，不随改名迁移。
-- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.1.0`。
+- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.1.1`。
 - **贡献**：先跑 `npm test` 全绿；改 Host 逻辑需补对应 harness 测试（`test/host.mjs` 的 fake ctx 模式可直接复用）。
 - **敏感信息**：仓库内不要带 `.credentials.yaml`、`~/.dsh` 数据、实验过程日志（`.dsh-restore`、`runs/`、`client-log.jsonl`）。

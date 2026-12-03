@@ -54,6 +54,11 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 - **Slot accounting** — only running tickets occupy a concurrency slot; waiting, blocked, and ready tickets release it
   immediately, so "waiting for a human" never blocks new dispatches.
 - **Retry with a budget** — `ticket_retry` restarts a Worker from the original brief, at most twice per ticket.
+- **Reusable and resident Workers** — `ticket_reuse` hands a new task to an existing Worker session (it keeps its
+  context, no new Worker is spawned); `mode: persistent` keeps a Worker on the board after its ticket closes, with a
+  release action and a `maxPersistentWorkers` cap.
+- **Worker reasoning effort** — the Router card's dropdown (default / low / medium / high / max) passes
+  `agentOptions.reasoningEffort` to newly created Workers; `workerAgentOptions` sets the bundle-level default.
 - **Mandates and review** — each ticket carries an authorization record; only a human can revoke it, and a permission
   change puts affected tickets into review before more work can be dispatched.
 - **Workbench** — pinned Router chat, live ticket tree, inline approval cards, delivered files, workflow switching,
@@ -179,18 +184,22 @@ Router : Both tickets are done. The install section is rewritten and link-checke
 A machine-readable `stageGroup` (`queued` / `working` / `waiting` / `review` / `ended`) drives the colour dots,
 slot counting, and board grouping.
 
+One-shot (`ephemeral`) tickets are archived automatically when closed and move to the **Archived** filter. Persistent
+tickets keep their row in the active list after closing, badged Resident, until you press **Release**.
+
 ## Tools
 
 Router session:
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `ticket_create` | `title`, `brief`, `cwd?` | Create a ticket and spawn its Worker; the Worker sees only the brief |
+| `ticket_create` | `title`, `brief`, `cwd?`, `mode?` | Create a ticket and spawn its Worker; the Worker sees only the brief. `mode` is `ephemeral` (default) or `persistent` |
 | `ticket_send` | `ticket_id`, `message` | Send a follow-up; an ended Worker is cold-resumed |
 | `ticket_list` | `status?`, `limit?` | The board: status, stage, Worker, last update |
 | `ticket_get` | `ticket_id` | Full ticket: brief, summary, last 8 reports |
-| `ticket_close` | `ticket_id`, `status?`, `summary?`, `stop_worker?` | Archive with `done`/`failed`/`dropped` |
+| `ticket_close` | `ticket_id`, `status?`, `summary?`, `stop_worker?` | Archive with `done`/`failed`/`dropped`; one-shot tickets are auto-archived |
 | `ticket_retry` | `ticket_id` | Restart from the original brief; at most 2 attempts |
+| `ticket_reuse` | `ticket_id`, `title`, `brief` | Give a new task to an existing Worker session: same context, no new Worker, new mandate and brief |
 | `deliver_file` | `path`, `caption?` | Deliver a local file to the workbench, ≤ 512 MB per file |
 | `memory_read` | — | Read shared memory |
 | `memory_save` | `section`, `text` | Add one entry: four fixed sections, one line ≤ 200 chars, max 40 entries |
@@ -200,6 +209,20 @@ Worker session:
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
 | `ticket_report` | `ticket_id`, `status`, `summary`, `stage?` | Report status and results; the Worker's only way to affect the board |
+
+## Worker lifecycle, reuse, and reasoning effort
+
+- **One-shot or resident** — `ticket_create`'s `mode` defaults to `ephemeral`: closing the ticket archives it.
+  `persistent` is for long-lived collaborators — the ticket stays on the board after it is closed and leaves only when
+  you press **Release**. The cap defaults to 3 resident Workers; `maxPersistentWorkers` accepts 0–8.
+- **Reuse** — a ticket's expanded view has **New task**: the task goes to that ticket's Worker session (`ticket_reuse`)
+  and keeps its context. The new ticket still gets its own mandate and brief.
+- **Reasoning effort** — the Router card's **Worker effort** dropdown (default / low / medium / high / max) is passed to
+  newly created Workers as `agentOptions.reasoningEffort`. It does not apply retroactively to Workers that already exist.
+- **Archiving** — the board filters tickets by **Active / Archived**. After `ticket_close`, one-shot tickets are
+  archived automatically: the history is kept and the default list stays clean.
+- **Reasoning display** — the **Reasoning** button in the panel header shows or hides Poor Agent's collapsible reasoning
+  blocks (off by default; the preference lives in localStorage).
 
 ## Configuration
 
@@ -212,6 +235,8 @@ The `config` block on the bundle row (defaults are usually fine):
 | `workerPreset` | string | `super-agent-worker` | Preset id used for new Workers |
 | `storeDir` | string | `~/.dsh/super-agent` | Where tickets, memory, and logs live (`$DSH_HOME` wins when set) |
 | `wakeMergeMs` | integer 50–60000 | `3000` | Wake-card merge window; cards raised inside it are injected as one message |
+| `maxPersistentWorkers` | integer 0–8 | `3` | Cap on resident (`persistent`) tickets that are not archived; `ticket_create` fails fast when exceeded |
+| `workerAgentOptions` | object | — | Default start options for new Workers: `provider`, `model`, `reasoningEffort` (`low`/`medium`/`high`/`max`). Unknown keys are ignored; the workbench dropdown overrides `reasoningEffort` |
 
 > Note: the table lists **code defaults**. The Router preset shipped in the bundle sets
 > `wakeMergeMs: 5000` explicitly, so out of the box the merge window is 5 seconds — edit the
@@ -257,6 +282,10 @@ Open **"Poor Agent"** in the sidebar:
 - **Workflows** — separate Router sessions per topic; chat and tickets follow the selected workflow.
 - **Shared memory** — view and delete entries at the bottom of the board.
 - **Ticket actions** — open a ticket for its full history, then close, retry, or delete the record (running tickets must be closed first).
+- **Ticket modes** — a badge marks one-shot vs resident; resident tickets have a **Release** button that archives them
+  (and interrupts a Worker that is still running).
+- **Reuse from the board** — an idle ticket's **New task** form dispatches a new ticket onto that Worker's session.
+- **Active / Archived filter** — closed one-shot tickets move to the archived view instead of piling up on the board.
 - **Approval expiry** — unanswered permission cards are cancelled after 30 minutes and the Worker is released.
 - **Delivery history** — the board keeps the latest 200 delivery records and shows the latest 50.
 - **Local-only workbench state** — the canvas lives in browser localStorage (`dsh.super-agent.canvas.v1`); workflow titles live under `sessions` in `tickets.json`.
@@ -272,6 +301,8 @@ On first open, if no session is bound yet, the workbench creates and binds a Rou
   do not bury the conclusion.
 - Output has hierarchy: conclusion paragraphs keep body size, while headings, code, and tables each get their own
   block, which makes long conversations easier to scan.
+- Reasoning stays out of the reply: the header's **Reasoning** toggle reveals a collapsible, scrollable block instead of
+  mixing the model's thinking into the answer.
 
 ## Limitations
 

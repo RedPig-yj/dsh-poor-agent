@@ -1,4 +1,4 @@
-﻿// M1 事件驱动唤醒测试：Worker 汇报 / 会话结束 → 往 Router 会话注入 [worker_report] 卡片。
+// M1 事件驱动唤醒测试：Worker 汇报 / 会话结束 → 往 Router 会话注入 [worker_report] 卡片。
 // 不依赖真实 DSH：用 fake ctx + sessionController.prompt 探针。
 import { tmpdir } from 'node:os'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -36,10 +36,12 @@ function seed() {
 function makeCtx(role) {
   const tools = new Map()
   const prompts = []
+  const signals = []
   const handlers = new Map()
   const sessionController = {
-    prompt(request) {
+    prompt(request, signal) {
       prompts.push(request)
+      signals.push(signal)
       return Promise.resolve({ accepted: true })
     },
   }
@@ -69,7 +71,7 @@ function makeCtx(role) {
       async interrupt() { return true },
     },
   }
-  return { ctx, tools, prompts, handlers }
+  return { ctx, tools, prompts, signals, handlers }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -95,6 +97,7 @@ await check('waiting report injects worker_report card', async () => {
   if (!text.includes('[worker_report]')) throw new Error('missing header: ' + text)
   if (!text.includes('status=waiting')) throw new Error('missing status: ' + text)
   if (!text.includes('ticket_send')) throw new Error('missing next step: ' + text)
+  if (!(worker.signals[0] instanceof AbortSignal)) throw new Error('prompt signal missing (rc.5 bug)')
 })
 
 await check('same status twice only wakes once', async () => {
@@ -163,6 +166,39 @@ await check('subagent/end archives and wakes router', async () => {
   if (followed.length !== 1) results.push('FAIL: agents.followup fallback -> ' + followed.length)
   else if (!String(followed[0].content?.[0]?.text ?? '').includes('[worker_report]')) results.push('FAIL: agents.followup content')
   else results.push('ok: agents.followup fallback')
+}
+
+// ---- sessionController.prompt 抛错（rc.5 throwIfAborted 回归）→ 降级 followup ----
+{
+  const seeded = mkdtempSync(path.join(tmpdir(), 'sa-wake-throw-'))
+  writeFileSync(path.join(seeded, 'tickets.json'), JSON.stringify({
+    version: 1,
+    tickets: [{
+      id: 'T-throw', title: 'throw probe', brief: 'probe', status: 'running', stage: 'working',
+      summary: '', cwd: null, workerName: 'worker', workerSessionId: 'session-w3',
+      routerSessionId: 'session-router-3', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      closedAt: null, reports: [],
+    }],
+  }, null, 2), 'utf8')
+  const tools = new Map()
+  const followed = []
+  const ctx = {
+    tools: { register(def) { tools.set(def.name, def); return () => tools.delete(def.name) } },
+    effect(fn) { const dispose = fn(); return () => { if (typeof dispose === 'function') dispose() } },
+    on() { return () => {} },
+    get(name) {
+      if (name === 'sessionController') return { prompt() { throw new Error("Cannot read properties of undefined (reading 'throwIfAborted')") } }
+      if (name === 'agents') return { get: (id) => (id === 'session-router-3' ? { followup: (msg) => { followed.push(msg); return Promise.resolve() } } : undefined) }
+      return undefined
+    },
+    subagents: { async startActivation() { return {} }, async sendMessage() { return true }, async interrupt() { return true } },
+  }
+  await plugin.apply(ctx, { role: 'worker', storeDir: seeded, wakeMergeMs: 20 })
+  await tools.get('ticket_report').execute({ ticket_id: 'T-throw', status: 'ready', summary: 'done' }, { agent: { id: 'session-w3' } })
+  await sleep(800)
+  if (followed.length !== 1) results.push('FAIL: prompt throw falls back to followup -> ' + followed.length)
+  else if (!String(followed[0].content?.[0]?.text ?? '').includes('[worker_report]')) results.push('FAIL: fallback followup content')
+  else results.push('ok: prompt throw falls back to followup')
 }
 
 for (const line of results) console.log(line)

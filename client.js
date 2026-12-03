@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
         'chat.send': '发送',
         'chat.stop': '停止本轮',
         'chat.thinking': '思考中…',
+        'chat.thinkingHint': '显示/隐藏 Poor Agent 的思考过程',
+        'chat.reasoning': '思考过程',
         'chat.you': '你',
         'chat.tools': '工具调用',
         'chat.empty': '还没有对话。直接输入任务，前台会拆解、派给 Worker，并把结果总结回来。',
@@ -138,6 +140,25 @@ window.__ModuleLoader__.load({
         'workflow.statsWaiting': '待',
         'workflow.statsTotal': '共',
         'board.tickets': '工单',
+        'board.filterActive': '进行中',
+        'board.filterArchived': '已归档',
+        'preset.workerEffort': 'Worker 推理强度',
+        'preset.effortDefault': '默认',
+        'preset.effortLow': '低',
+        'preset.effortMedium': '中',
+        'preset.effortHigh': '高',
+        'preset.effortMax': '最高',
+        'ticket.modeEphemeral': '临时',
+        'ticket.modePersistent': '常驻',
+        'ticket.release': '释放',
+        'ticket.releaseConfirm': '释放这个 Worker？仍会保留它的工单记录，只是从活跃列表移走。',
+        'ticket.reuse': '派新任务',
+        'ticket.reuseConfirm': '派给这个 Worker',
+        'ticket.reuseCancel': '取消',
+        'ticket.reuseTitle': '新任务标题',
+        'ticket.reuseBrief': '新任务说明（Worker 已有旧上下文，仍要写清目标与验收）',
+        'ticket.reuseDispatched': '已派发',
+        'ticket.archived': '已归档',
         'memory.title': '共享记忆',
         'memory.expand': '展开',
         'memory.collapse': '收起',
@@ -158,7 +179,9 @@ window.__ModuleLoader__.load({
         'chat.placeholder': '把任务交给前台，它会派给 Worker 并汇总结果…（Enter 发送，Shift+Enter 换行）',
         'chat.send': 'Send',
         'chat.stop': 'Stop turn',
-        'chat.thinking': '思考中…',
+        'chat.thinking': 'Reasoning…',
+        'chat.thinkingHint': 'Show or hide Poor Agent reasoning',
+        'chat.reasoning': 'Reasoning',
         'chat.you': 'You',
         'chat.tools': 'tool calls',
         'chat.empty': 'No conversation yet. Type a task; the front desk decomposes it, dispatches workers and reports back.',
@@ -276,6 +299,25 @@ window.__ModuleLoader__.load({
         'workflow.statsWaiting': 'W',
         'workflow.statsTotal': 'Total',
         'board.tickets': 'Tickets',
+        'board.filterActive': 'Active',
+        'board.filterArchived': 'Archived',
+        'preset.workerEffort': 'Worker effort',
+        'preset.effortDefault': 'Default',
+        'preset.effortLow': 'Low',
+        'preset.effortMedium': 'Medium',
+        'preset.effortHigh': 'High',
+        'preset.effortMax': 'Max',
+        'ticket.modeEphemeral': 'one-shot',
+        'ticket.modePersistent': 'resident',
+        'ticket.release': 'Release',
+        'ticket.releaseConfirm': 'Release this worker? Its ticket records stay; it only leaves the active list.',
+        'ticket.reuse': 'New task',
+        'ticket.reuseConfirm': 'Dispatch',
+        'ticket.reuseCancel': 'Cancel',
+        'ticket.reuseTitle': 'New task title',
+        'ticket.reuseBrief': 'New task brief (the worker keeps its old context; still state goal and acceptance)',
+        'ticket.reuseDispatched': 'Dispatched',
+        'ticket.archived': 'archived',
         'workflow.statsWaiting': 'W',
         'memory.title': 'Shared memory',
         'memory.expand': 'Expand',
@@ -376,6 +418,7 @@ window.__ModuleLoader__.load({
     function readChat(entries) {
       const rows = []
       const live = new Map()
+      const liveThinking = new Map()
       for (const entry of entries) {
         if (!entry || !entry.event) continue
         const event = entry.event
@@ -392,7 +435,11 @@ window.__ModuleLoader__.load({
             ? content.filter((part) => part?.type === 'text' && typeof part.text === 'string')
               .map((part) => part.text).join('\n').trim()
             : ''
-          if (text) rows.push({ kind: 'assistant', text, time: event.time })
+          const thinking = Array.isArray(content)
+            ? content.filter((part) => (part?.type === 'reasoning' || part?.type === 'thinking') && typeof part.text === 'string')
+              .map((part) => part.text).join('\n').trim()
+            : ''
+          if (text || thinking) rows.push({ kind: 'assistant', text, thinking, time: event.time })
         } else if (type === 'tool/call') {
           rows.push({
             kind: 'tool',
@@ -406,10 +453,15 @@ window.__ModuleLoader__.load({
             const attempt = String(event.data?.attemptId ?? 'live')
             live.set(attempt, (live.get(attempt) ?? '') + chunk.text)
           }
+          if (chunk?.type === 'reasoning-delta' && typeof chunk.text === 'string') {
+            const attempt = String(event.data?.attemptId ?? 'live')
+            liveThinking.set(attempt, (liveThinking.get(attempt) ?? '') + chunk.text)
+          }
         }
       }
       const liveText = [...live.values()].join('').trim()
-      if (liveText) rows.push({ kind: 'assistant', text: liveText, live: true })
+      const liveReasoning = [...liveThinking.values()].join('').trim()
+      if (liveText || liveReasoning) rows.push({ kind: 'assistant', text: liveText, thinking: liveReasoning, live: true })
       let turn = 0
       for (const row of rows) {
         if (row.kind === 'user') row.turn = turn++
@@ -493,6 +545,15 @@ window.__ModuleLoader__.load({
       .sa-who { font-size:10.5px; letter-spacing:.02em; color:var(--dsw-alias-label-tertiary,#9ca3af); padding:0 2px; }
       .sa-msg.user .sa-who { text-align:right; }
       .sa-bubble { white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.6; padding:8px 12px; border-radius:12px 12px 4px 12px; background:var(--dsw-alias-brand-primary-weak,rgba(59,130,246,.10)); max-width:86%; }
+      .sa-think { margin:0 0 8px; border-left:2px solid var(--dsw-alias-border-l2,#e5e7eb); padding:3px 10px; }
+      .sa-think-head { cursor:pointer; font-size:11px; color:var(--dsw-alias-label-tertiary,#9ca3af); }
+      .sa-think-body { white-space:pre-wrap; color:var(--dsw-alias-label-caption,#71717a); font-size:12px; line-height:1.65; margin-top:4px; max-height:240px; overflow:auto; }
+      .sa-router-card { display:flex; flex-direction:column; }
+      .sa-router-card .sa-router-head { order:0; }
+      .sa-router-card .sa-wf-strip { order:1; }
+      .sa-router-card .sa-chips { order:2; }
+      .sa-router-card .sa-preset-row { order:3; }
+      .sa-router-card > .sa-hint { order:4; }
       .sa-md { font-size:13.5px; line-height:1.7; color:var(--dsw-alias-label-primary,#1f2937); word-break:break-word; max-width:100%; }
       .sa-md > :first-child { margin-top:0; }
       .sa-md > :last-child { margin-bottom:0; }
@@ -577,6 +638,8 @@ window.__ModuleLoader__.load({
       .sa-input:focus { border-color:var(--dsw-alias-brand-primary,#3b82f6); }
       .sa-actions { display:flex; align-items:center; gap:8px; }
       .sa-btn { font-size:12px; padding:6px 14px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); background:var(--dsw-alias-bg-base,#fff); color:inherit; cursor:pointer; }
+      .sa-btn.primary { background:var(--dsw-alias-brand-primary,#2563eb); border-color:var(--dsw-alias-brand-primary,#2563eb); color:#fff; }
+      .sa-btn:disabled { opacity:.5; cursor:default; }
       .sa-btn:hover { background:var(--dsw-alias-bg-layer-2,#f3f4f6); }
       .sa-btn.primary { background:var(--dsw-alias-brand-primary,#2563eb); border-color:transparent; color:var(--dsw-alias-brand-primary-fg,#fff); }
       .sa-btn.primary:disabled, .sa-btn:disabled { opacity:.55; cursor:not-allowed; }
@@ -607,6 +670,11 @@ window.__ModuleLoader__.load({
       .sa-mandate { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:2px 0 8px; font-size:11px; }
       .sa-mandate-badge { padding:1px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2,#f3f4f6); color:var(--dsw-alias-label-secondary,#6b7280); font-weight:600; }
       .sa-btn-mini { padding:1px 7px; font-size:11px; }
+      .sa-ticket.archived { opacity:.62; }
+      .sa-reuse { display:flex; flex-direction:column; gap:6px; margin:6px 0 8px; padding:8px; border:1px solid var(--dsw-alias-border-l2,#e5e7eb); border-radius:8px; }
+      .sa-reuse .sa-select { margin:0; }
+      .sa-reuse-brief { font-size:12px; resize:vertical; min-height:52px; }
+      .sa-reuse-actions { display:flex; gap:6px; }
       .sa-router-head { display:flex; align-items:center; gap:6px; }
       .sa-wf-strip { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin:3px 0 6px; }
       .sa-wf { display:flex; flex-direction:column; align-items:stretch; gap:1px; padding:2px 7px; border-radius:7px; cursor:pointer; border:1px solid transparent; font-size:11.5px; color:var(--dsw-alias-label-primary,#111827); }
@@ -695,6 +763,9 @@ window.__ModuleLoader__.load({
     function TicketCard(props) {
       const { ticket, t, ctx } = props
       const [open, setOpen] = useState(false)
+      const [reuse, setReuse] = useState(false)
+      const [reuseTitle, setReuseTitle] = useState('')
+      const [reuseBrief, setReuseBrief] = useState('')
       const group = ticket.stageGroup || 'working'
       const tone = ticket.status === 'failed'
         ? 'var(--dsw-alias-state-danger,#dc2626)'
@@ -702,7 +773,7 @@ window.__ModuleLoader__.load({
       const reports = Array.isArray(ticket.reports) ? ticket.reports.slice().reverse() : []
       const active = ticket.status === 'running' || ticket.status === 'progress'
       const canRetry = ['failed', 'blocked', 'dropped'].includes(ticket.status) && (ticket.attempts ?? 0) < 2
-      return h('div', { className: 'sa-ticket' },
+      return h('div', { className: 'sa-ticket' + (ticket.archivedAt ? ' archived' : '') },
         h('div', {
           className: 'sa-ticket-head',
           onClick: () => setOpen((value) => !value),
@@ -712,6 +783,8 @@ window.__ModuleLoader__.load({
         },
         h('span', { className: 'sa-dot', style: { background: tone } }),
         h('span', { className: 'sa-ticket-title', title: ticket.title }, ticket.title || ticket.id),
+        h('span', { className: 'sa-badge' }, (ticket.mode ?? 'ephemeral') === 'persistent' ? t('ticket.modePersistent') : t('ticket.modeEphemeral')),
+        ticket.archivedAt ? h('span', { className: 'sa-badge' }, t('ticket.archived')) : null,
         props.workflow ? h('span', { className: 'sa-badge sa-wf-tag', title: props.workflow }, props.workflow) : null,
         h('span', { className: 'sa-badge', style: { color: tone } }, t(`group.${group}`)),
         h('span', { className: 'sa-badge' }, ticket.stage || '—'),
@@ -745,11 +818,59 @@ window.__ModuleLoader__.load({
             h('span', null, `${t('board.updated')} ${fmtTime(ticket.updatedAt)}`)),
           ticket.summary ? h('div', { className: 'sa-summary' }, ticket.summary) : null,
           ticket.workerSessionId
-            ? h('div', { style: { margin: '6px 0 8px' } },
+            ? h('div', { className: 'sa-meta', style: { margin: '6px 0 8px', gap: '8px', flexWrap: 'wrap' } },
               h('button', {
                 className: 'sa-btn',
                 onClick: (event) => { event.stopPropagation(); openSession(ctx, ticket.workerSessionId) },
-              }, t('ticket.openWorker')))
+              }, t('ticket.openWorker')),
+              (ticket.mode ?? 'ephemeral') === 'persistent' && !ticket.archivedAt
+                ? h('button', {
+                  className: 'sa-btn sa-btn-mini',
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    if (!window.confirm(t('ticket.releaseConfirm'))) return
+                    void props.act('worker-release', { ticketId: ticket.id })
+                  },
+                }, t('ticket.release'))
+                : null,
+              !active && !ticket.archivedAt
+                ? h('button', {
+                  className: 'sa-btn sa-btn-mini',
+                  onClick: (event) => { event.stopPropagation(); setReuse((value) => !value) },
+                }, t('ticket.reuse'))
+                : null)
+            : null,
+          reuse
+            ? h('div', { className: 'sa-reuse', onClick: (event) => event.stopPropagation() },
+              h('input', {
+                className: 'sa-select',
+                placeholder: t('ticket.reuseTitle'),
+                value: reuseTitle,
+                onChange: (event) => setReuseTitle(event.target.value),
+              }),
+              h('textarea', {
+                className: 'sa-input sa-reuse-brief',
+                placeholder: t('ticket.reuseBrief'),
+                value: reuseBrief,
+                rows: 3,
+                onChange: (event) => setReuseBrief(event.target.value),
+              }),
+              h('div', { className: 'sa-reuse-actions' },
+                h('button', {
+                  className: 'sa-btn primary',
+                  disabled: !reuseTitle.trim() || !reuseBrief.trim(),
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    void props.act('ticket-reuse', { ticketId: ticket.id, title: reuseTitle.trim(), brief: reuseBrief.trim() })
+                    setReuse(false)
+                    setReuseTitle('')
+                    setReuseBrief('')
+                  },
+                }, t('ticket.reuseConfirm')),
+                h('button', {
+                  className: 'sa-btn',
+                  onClick: (event) => { event.stopPropagation(); setReuse(false) },
+                }, t('ticket.reuseCancel'))))
             : null,
           ticket.workerSessionId && (props.presets || []).length
             ? h('div', { className: 'sa-meta', onClick: (event) => event.stopPropagation() },
@@ -1711,7 +1832,7 @@ window.__ModuleLoader__.load({
     }
 
     function ChatMessage(props) {
-      const { row, t } = props
+      const { row, t, thinkingOn } = props
       if (row.kind === 'tools') {
         return h('details', { className: 'sa-tools' },
           h('summary', { className: 'sa-tools-head' },
@@ -1730,7 +1851,13 @@ window.__ModuleLoader__.load({
           (user ? t('chat.you') : 'Poor Agent') + ' · ' + fmtTime(row.time) + (row.live ? ' · ' + t('chat.thinking') : '')),
         user
           ? h('div', { className: 'sa-bubble' }, row.text)
-          : h(MarkdownMessage, { text: row.text, live: row.live }))
+          : h('div', null,
+            !user && thinkingOn && row.thinking
+              ? h('details', { className: 'sa-think' },
+                h('summary', { className: 'sa-think-head' }, t('chat.reasoning')),
+                h('div', { className: 'sa-think-body' }, row.thinking))
+              : null,
+            row.text ? h(MarkdownMessage, { text: row.text, live: row.live }) : null))
     }
 
     function Dashboard(props) {
@@ -1750,6 +1877,12 @@ window.__ModuleLoader__.load({
       const [memoryOpen, setMemoryOpen] = useState(false)
       const [filesGroup, setFilesGroup] = useState(null)
       const [boardAll, setBoardAll] = useState(false)
+      const [ticketFilter, setTicketFilter] = useState('active')
+      const [thinkingOn, setThinkingOn] = useState(() => {
+        try { return window.localStorage.getItem('dsh.super-agent.thinking') === '1' } catch { return false }
+      })
+      const [reuseOpen, setReuseOpen] = useState(null)
+      const [reuseDraft, setReuseDraft] = useState({ title: '', brief: '' })
       const [viewer, setViewer] = useState(null)
       const fileListRef = useRef(null)
       const fileInputRef = useRef(null)
@@ -1914,10 +2047,16 @@ window.__ModuleLoader__.load({
       const workflowLabels = {}
       for (const item of sessions) workflowLabels[item.sessionId] = item.title || t('workflow.untitled')
       // 工作流隔离：只显示当前 Router 的工单；「全部」模式下汇总所有工作流的工单。
-      const tickets = (boardAll
+      const scopedTickets = (boardAll
         ? allTickets
         : allTickets.filter((ticket) => !ticket.routerSessionId || ticket.routerSessionId === routerId)
       ).slice()
+      // 归档过滤：默认只看活跃工单；「已归档」看一次性 Worker 的历史记录。
+      const tickets = scopedTickets.filter((ticket) => {
+        if (ticketFilter === 'archived') return Boolean(ticket.archivedAt)
+        if (ticketFilter === 'all') return true
+        return !ticket.archivedAt
+      })
       // 新任务排在列表下方、旧任务在上方，列表内可滚动。
       const ticketsRef = useRef(null)
       useEffect(() => {
@@ -2174,7 +2313,7 @@ window.__ModuleLoader__.load({
           rows.length === 0
             ? h('div', { className: 'sa-empty' },
               ready ? t('chat.empty') : t('chat.starting'))
-            : displayRows.map((row, index) => h(ChatMessage, { key: index, row, t }))),
+            : displayRows.map((row, index) => h(ChatMessage, { key: index, row, t, thinkingOn }))),
         h(ChatRail, { turns: railTurns, scrollRef: chatScrollRef, t }),
         h('div', { className: 'sa-compose' },
           staged.length || uploading
@@ -2380,7 +2519,18 @@ window.__ModuleLoader__.load({
                 },
               },
               snapshot?.routerPreset ? null : h('option', { value: '' }, '—'),
-              presets.map((option) => h('option', { key: option.value, value: option.value }, option.name))))
+              presets.map((option) => h('option', { key: option.value, value: option.value }, option.name))),
+              h('span', { className: 'sa-meta-label' }, t('preset.workerEffort')),
+              h('select', {
+                className: 'sa-select',
+                value: snapshot?.workerOptions?.reasoningEffort || '',
+                onChange: (event) => void act('set-worker-options', { reasoningEffort: event.target.value }),
+              },
+              h('option', { value: '' }, t('preset.effortDefault')),
+              h('option', { value: 'low' }, t('preset.effortLow')),
+              h('option', { value: 'medium' }, t('preset.effortMedium')),
+              h('option', { value: 'high' }, t('preset.effortHigh')),
+              h('option', { value: 'max' }, t('preset.effortMax'))))
             : null,
           snapshot?.updatedAt ? h('div', { className: 'sa-hint', style: { marginTop: '4px' } }, `${t('board.updated')} ${fmtTime(snapshot.updatedAt)}`) : null),
         approvals.length
@@ -2403,6 +2553,14 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sa-ticket-tools' },
           h('span', { className: 'sa-hint' }, boardAll ? t('workflow.allHint') : `${t('board.tickets')} ${tickets.length}`),
           h('span', { className: 'sa-spacer' }),
+          h('button', {
+            className: 'sa-btn' + (ticketFilter === 'active' ? ' primary' : ''),
+            onClick: () => setTicketFilter('active'),
+          }, t('board.filterActive')),
+          h('button', {
+            className: 'sa-btn' + (ticketFilter === 'archived' ? ' primary' : ''),
+            onClick: () => setTicketFilter('archived'),
+          }, t('board.filterArchived')),
           h('button', {
             className: 'sa-btn' + (boardAll ? ' primary' : ''),
             title: t('workflow.allHint'),
@@ -2455,6 +2613,17 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sa-title' }, t('title')),
           h('span', { className: 'sa-pill' }, `${t('board.router')}: ${routerId ? routerId.slice(-8) : '—'}`),
           h('span', { className: 'sa-spacer' }),
+          h('button', {
+            className: 'sa-btn' + (thinkingOn ? ' primary' : ''),
+            title: t('chat.thinkingHint'),
+            onClick: () => {
+              setThinkingOn((value) => {
+                const next = !value
+                try { window.localStorage.setItem('dsh.super-agent.thinking', next ? '1' : '0') } catch { /* ignore */ }
+                return next
+              })
+            },
+          }, t('chat.thinking')),
           h('span', { className: 'sa-pill' + (running ? ' on' : '') }, running ? t('chat.running') : t('chat.idle'))),
         h('div', { className: 'sa-body' }, chat, board),
         viewer ? h(FileViewer, { key: viewer.id, delivery: viewer, t, onClose: () => setViewer(null) }) : null)

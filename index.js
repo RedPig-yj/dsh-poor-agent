@@ -138,6 +138,25 @@ function clampInt(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.trunc(n)))
 }
 
+const REASONING_EFFORTS = ['low', 'medium', 'high', 'max']
+const TICKET_MODES = ['ephemeral', 'persistent']
+
+/**
+ * Worker 的模型覆盖：只放行确认存在的字段（provider/model/reasoningEffort）。
+ * 未知写法一律忽略，避免把宿主 schema 不接受的值塞进 startActivation。
+ */
+function normalizeAgentOptions(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+  for (const key of ['provider', 'model']) {
+    const value = raw[key]
+    if (typeof value === 'string' && value.trim()) out[key] = value.trim()
+  }
+  const effort = typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort.trim() : ''
+  if (REASONING_EFFORTS.includes(effort)) out.reasoningEffort = effort
+  return Object.keys(out).length ? out : undefined
+}
+
 function shortTime(iso) {
   if (typeof iso !== 'string') return '?'
   const d = new Date(iso)
@@ -672,6 +691,9 @@ export function apply(ctx, config = {}) {
   const storeDir = typeof config?.storeDir === 'string' && config.storeDir.trim()
     ? path.resolve(config.storeDir.trim())
     : defaultStoreDir()
+  // Worker 启动参数：config 给默认值，前台可通过 set-worker-options 覆盖（存 state.workerOptions）。
+  const defaultWorkerAgentOptions = normalizeAgentOptions(config?.workerAgentOptions)
+  const maxPersistentWorkers = clampInt(config?.maxPersistentWorkers, 3, 0, 8)
   const store = createStore(storeDir)
   const effects = createEffects(storeDir)
 
@@ -714,35 +736,61 @@ export function apply(ctx, config = {}) {
   }
 
   // 单次注入尝试：成功 resolve 通道名，失败 reject。重试交给持久化 effects 队列（M3）。
+  // 注意：rc.5 的 sessionController.prompt 会直接调用 signal.throwIfAborted()，
+  // 第二个参数不能是 undefined，否则每次注入都抛 TypeError、effect 重试 5 次后 dead。
   const injectWakeOnce = (sessionId, cards) => new Promise((resolve, reject) => {
     const body = cards.join('\n\n')
     const requestId = `wake-${sessionId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+
+    const viaFollowup = (reason) => {
+      const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+      const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined
+      if (agent && typeof agent.followup === 'function') {
+        const message = {
+          id: randomUUID(),
+          role: 'user',
+          content: [{ type: 'text', text: body }],
+          source: { kind: 'user' },
+        }
+        Promise.resolve(agent.followup(message))
+          .then(() => resolve('agent-followup'))
+          .catch((error) => reject(reason ? new Error(`${String(reason?.message ?? reason)}；followup 也失败：${String(error?.message ?? error)}`) : error))
+        return
+      }
+      reject(reason ?? new Error('没有可用的唤醒通道（sessionController / agents）'))
+    }
+
     const sc = sessionControllerService()
     if (sc && typeof sc.prompt === 'function') {
-      Promise.resolve(sc.prompt({
-        sessionId,
-        content: [{ type: 'text', text: body }],
-        mode: 'queue',
-        requestId,
-      }, undefined)).then(() => resolve('session-controller')).catch(reject)
-      return
-    }
-
-    // Headless 等组合不挂 sessionController：直接拿活 Agent 的 followup 唤醒驱动。
-    const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
-    const agent = agents && typeof agents.get === 'function' ? agents.get(sessionId) : undefined
-    if (agent && typeof agent.followup === 'function') {
-      const message = {
-        id: randomUUID(),
-        role: 'user',
-        content: [{ type: 'text', text: body }],
-        source: { kind: 'user' },
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(new Error('wake timeout')), 30000)
+      let pending
+      try {
+        pending = Promise.resolve(sc.prompt({
+          sessionId,
+          content: [{ type: 'text', text: body }],
+          mode: 'queue',
+          requestId,
+        }, controller.signal))
+      } catch (error) {
+        clearTimeout(timer)
+        viaFollowup(error)
+        return
       }
-      Promise.resolve(agent.followup(message)).then(() => resolve('agent-followup')).catch(reject)
+      pending
+        .then(() => {
+          clearTimeout(timer)
+          resolve('session-controller')
+        })
+        .catch((error) => {
+          clearTimeout(timer)
+          // controller 失败时不直接判死：同一次尝试内降级到 agents.followup。
+          viaFollowup(error)
+        })
       return
     }
 
-    reject(new Error('没有可用的唤醒通道（sessionController / agents）'))
+    viaFollowup()
   })
 
   const flushWakes = () => {
@@ -879,6 +927,21 @@ export function apply(ctx, config = {}) {
     try { return presets.current(session) } catch { return null }
   }
 
+  // Worker 启动覆盖：前台 set-worker-options 存在 state.workerOptions 时优先，否则用 config 默认。
+  const workerAgentOptionsOf = (state) => {
+    const override = normalizeAgentOptions(state?.workerOptions)
+    return override ?? defaultWorkerAgentOptions
+  }
+  const workerOptionsView = (state) => {
+    const options = workerAgentOptionsOf(state) ?? {}
+    return {
+      reasoningEffort: options.reasoningEffort ?? null,
+      provider: options.provider ?? null,
+      model: options.model ?? null,
+      persisted: normalizeAgentOptions(state?.workerOptions) ? true : false,
+    }
+  }
+
   const findMandate = (state, ticketId) => (Array.isArray(state.mandates) ? state.mandates : []).find((item) => item.ticketId === ticketId)
 
   // 旧工单（M4 之前创建）没有授权记录：人在前台撤销/复核时补记一张。
@@ -980,6 +1043,11 @@ export function apply(ctx, config = {}) {
             type: 'string',
             description: '可选：Worker 的初始工作目录。相对路径按 Router 当前目录解析；省略则继承 Router 的目录。',
           },
+          mode: {
+            type: 'string',
+            enum: TICKET_MODES,
+            description: '可选：ephemeral（默认，一次性，关闭后归档）或 persistent（常驻 Worker，可复用继续派活，受 maxPersistentWorkers 限制）。',
+          },
         },
         required: ['title', 'brief'],
       },
@@ -993,6 +1061,7 @@ export function apply(ctx, config = {}) {
         if (!title) throw new Error('title 不能为空')
         if (!brief) throw new Error('brief 不能为空')
         const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined
+        const mode = TICKET_MODES.includes(args.mode) ? args.mode : 'ephemeral'
 
         return enqueue(async () => {
           const state = await store.load()
@@ -1004,13 +1073,21 @@ export function apply(ctx, config = {}) {
               `Worker 已满（${active}/${maxWorkers}）。先等已有工单结束，或用 ticket_list 查看后 ticket_close 掉不需要的工单。`,
             )
           }
+          if (mode === 'persistent') {
+            const persistent = state.tickets.filter((item) => item.mode === 'persistent' && !item.archivedAt).length
+            if (persistent >= maxPersistentWorkers) {
+              throw new Error(`常驻 Worker 已达上限（${persistent}/${maxPersistentWorkers}）。先在前台释放一个常驻工单，或改用 ephemeral。`)
+            }
+          }
 
           const id = newTicketId(state)
           const createdAt = nowIso()
+          const agentOptions = workerAgentOptionsOf(state)
           const ticket = {
             id,
             title: title.slice(0, 120),
             brief,
+            mode,
             status: 'running',
             stage: 'starting',
             stageGroup: 'queued',
@@ -1051,6 +1128,7 @@ export function apply(ctx, config = {}) {
               parent,
               ...(cwd === undefined ? {} : { cwd }),
               agentPreset: workerPreset,
+              ...(agentOptions ? { agentOptions } : {}),
               maxDepth: 1,
               signal: exec.signal,
               delivery: 'parent',
@@ -1127,6 +1205,114 @@ export function apply(ctx, config = {}) {
           ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'resumed', summary: oneLine(message, 200) })
           await store.save(state)
           return { message: `已投递给 ${ticket.workerName ?? id}（messageId: ${String(messageId)}）。` }
+        })
+      },
+    }))
+
+    register(defineTool({
+      name: 'ticket_reuse',
+      description:
+        '把一张新任务派给已存在的 Worker（复用它的会话与上下文），而不是新建 Worker。'
+        + '用于「让之前的 T-xxx 继续做…」「找那个熟悉 X 的 Worker」这类请求。'
+        + '源工单必须有 workerSessionId 且当前不在运行中；新工单会记录 reusedFrom。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ticket_id: { type: 'string', description: '要复用的源工单号（它的 Worker 会话会被继续使用）。' },
+          title: { type: 'string', description: '新任务的一句话标题（最多 120 字）。' },
+          brief: { type: 'string', description: '新任务的完整说明（Worker 已有旧上下文，但仍要写清目标与验收）。' },
+        },
+        required: ['ticket_id', 'title', 'brief'],
+      },
+      output: textOutput(),
+      isConcurrencySafe: () => false,
+      async execute(args, exec) {
+        const parent = exec.agent
+        if (!parent) throw new Error('ticket_reuse 需要由 Agent 会话调用')
+        const sourceId = String(args.ticket_id ?? '').trim()
+        const title = String(args.title ?? '').trim()
+        const brief = String(args.brief ?? '').trim()
+        if (!title) throw new Error('title 不能为空')
+        if (!brief) throw new Error('brief 不能为空')
+
+        return enqueue(async () => {
+          const state = await store.load()
+          markRouter(state, parent)
+          const source = normalizeTicket(findTicket(state, sourceId))
+          if (!source.workerSessionId) {
+            throw new Error(`工单 ${sourceId} 没有可复用的 Worker 会话（可能还在启动中或已失败）。`)
+          }
+          if (source.status === 'running' || source.status === 'progress') {
+            throw new Error(`工单 ${sourceId} 的 Worker 仍在运行，等它结束后再复用，或直接 ticket_send 追加要求。`)
+          }
+          const guard = mandateGuard(state, source)
+          if (!guard.ok) {
+            await store.save(state)
+            throw new Error(guard.reason)
+          }
+          const active = activeWorkerCount(state)
+          if (active >= maxWorkers) {
+            throw new Error(`Worker 已满（${active}/${maxWorkers}）。先等已有工单结束。`)
+          }
+
+          const id = newTicketId(state)
+          const createdAt = nowIso()
+          const ticket = {
+            id,
+            title: title.slice(0, 120),
+            brief,
+            mode: 'ephemeral',
+            status: 'running',
+            stage: 'resumed',
+            stageGroup: 'working',
+            attempts: 1,
+            summary: '',
+            cwd: source.cwd ?? null,
+            routerSessionId: parent.id,
+            workerName: source.workerName,
+            workerSessionId: source.workerSessionId,
+            reusedFrom: source.id,
+            createdAt,
+            updatedAt: createdAt,
+            closedAt: null,
+            archivedAt: null,
+            reports: [{ at: createdAt, status: 'running', stage: 'resumed', summary: `复用 ${source.id} 的 Worker ${source.workerName ?? ''}`.trim() }],
+          }
+          state.tickets.push(ticket)
+          state.mandates = Array.isArray(state.mandates) ? state.mandates : []
+          state.mandates.push({
+            id: `M-${id.slice(2)}`,
+            ticketId: id,
+            routerSessionId: parent.id,
+            basis: 'user',
+            strength: 'inferred',
+            policyVersion: currentPreset(parent.id),
+            createdAt,
+            revokedAt: null,
+          })
+          await store.save(state)
+
+          try {
+            const prompt = `[new_ticket] ${id} ${ticket.title}\n${brief}\n\n沿用你之前会话里的上下文继续执行；完成后用 ticket_report 汇报（ticket_id=${id}）。`
+            await ctx.subagents.sendMessage(parent, source.workerSessionId, [{ type: 'text', text: prompt }], { signal: exec.signal })
+            ticket.updatedAt = nowIso()
+            ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'resumed', summary: '新任务已投递给原 Worker' })
+            await store.save(state)
+            return {
+              message: `已创建 ${id}，复用 Worker「${ticket.workerName ?? source.id}」（原工单 ${source.id}）。\n下一步：回复用户已派发，不要等待结果。`,
+            }
+          } catch (error) {
+            ticket.status = 'failed'
+            ticket.stage = 'reuse-failed'
+            ticket.stageGroup = 'ended'
+            ticket.summary = String(error?.message ?? error)
+            ticket.updatedAt = nowIso()
+            ticket.closedAt = ticket.updatedAt
+            ticket.reports.push({ at: ticket.updatedAt, status: 'failed', stage: 'reuse-failed', summary: ticket.summary })
+            await store.save(state)
+            throw new Error(`复用 ${source.id} 失败：${ticket.summary}`)
+          }
         })
       },
     }))
@@ -1259,6 +1445,11 @@ export function apply(ctx, config = {}) {
           ticket.updatedAt = nowIso()
           ticket.closedAt = ticket.updatedAt
           ticket.reports.push({ at: ticket.updatedAt, status, stage: 'closed', summary: summary || 'Router 关闭工单' })
+          // 一次性 Worker：关闭即归档，从活跃列表移走，避免无限堆叠；
+          // 常驻 Worker 保留在前台「常驻」区，等人工释放。
+          if ((ticket.mode ?? 'ephemeral') === 'ephemeral' && !ticket.archivedAt) {
+            ticket.archivedAt = ticket.updatedAt
+          }
           await store.save(state)
           return {
             message: `已关闭 ${ticket.id}：${STATUS_LABEL[status] ?? status}${interrupted ? '（Worker 已请求中断）' : ''}。`,
@@ -1305,6 +1496,7 @@ export function apply(ctx, config = {}) {
           if (active >= maxWorkers) {
             throw new Error(`Worker 已满（${active}/${maxWorkers}），先等其它工单结束。`)
           }
+          const agentOptions = workerAgentOptionsOf(state)
           try {
             const started = await ctx.subagents.startActivation({
               provider: 'spawn',
@@ -1314,6 +1506,7 @@ export function apply(ctx, config = {}) {
               parent,
               ...(ticket.cwd ? { cwd: ticket.cwd } : {}),
               agentPreset: workerPreset,
+              ...(agentOptions ? { agentOptions } : {}),
               maxDepth: 1,
               signal: exec.signal,
               delivery: 'parent',
@@ -1649,6 +1842,8 @@ export function apply(ctx, config = {}) {
         routerUpdatedAt: typeof state.routerUpdatedAt === 'string' ? state.routerUpdatedAt : null,
         routerPreset: currentPreset(state.routerSessionId),
         presets: presetOptions(),
+        workerOptions: workerOptionsView(state),
+        maxPersistentWorkers,
         slots: { used: activeWorkerCount(state), limit: maxWorkers },
         sessions,
         memory: {
@@ -1673,6 +1868,9 @@ export function apply(ctx, config = {}) {
           stage: typeof ticket.stage === 'string' ? ticket.stage : null,
           stageGroup: stageGroupFor(ticket.status, ticket.stage),
           attempts: typeof ticket.attempts === 'number' ? ticket.attempts : 0,
+          mode: ticket.mode === 'persistent' ? 'persistent' : 'ephemeral',
+          archivedAt: ticket.archivedAt ?? null,
+          reusedFrom: ticket.reusedFrom ?? null,
           summary: typeof ticket.summary === 'string' ? ticket.summary : '',
           cwd: ticket.cwd ?? null,
           routerSessionId: typeof ticket.routerSessionId === 'string' ? ticket.routerSessionId : null,
@@ -1861,6 +2059,7 @@ export function apply(ctx, config = {}) {
               parent: agent,
               ...(ticket.cwd ? { cwd: ticket.cwd } : {}),
               agentPreset: workerPreset,
+              ...(workerAgentOptionsOf(current) ? { agentOptions: workerAgentOptionsOf(current) } : {}),
               maxDepth: 1,
               delivery: 'parent',
             })
@@ -1879,6 +2078,63 @@ export function apply(ctx, config = {}) {
             note = `已重试 ${ticket.id}（第 ${ticket.attempts} 次）`
           })
           return reply(rpcId, { ok: true, value: { ...(await buildPayload()), retried, message: note } })
+        }
+        if (message.payload.method === 'worker-release') {
+          // 前台手动释放一张 Worker：常驻工单归档；仍在运行的 Worker 尽力中断。
+          const ticketId = message.payload.payload?.ticketId
+          if (typeof ticketId !== 'string' || !ticketId) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'ticketId is required.' } })
+          }
+          let released = false
+          let interrupted = false
+          await enqueue(async () => {
+            const state = await store.load()
+            const ticket = normalizeTicket(findTicket(state, ticketId))
+            if ((ticket.status === 'running' || ticket.status === 'progress') && ticket.workerSessionId) {
+              const routerId = ticket.routerSessionId || state.routerSessionId
+              const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+              const agent = routerId && agents && typeof agents.get === 'function' ? agents.get(routerId) : undefined
+              if (agent) {
+                try {
+                  ctx.subagents.interrupt(ticket.workerSessionId, { kind: 'ancestor', agent })
+                  interrupted = true
+                } catch {
+                  // 已结束或无法中断时忽略
+                }
+              }
+            }
+            if (!ticket.archivedAt) {
+              ticket.archivedAt = nowIso()
+              ticket.updatedAt = ticket.archivedAt
+              if (ticket.status === 'running' || ticket.status === 'progress') {
+                ticket.status = 'dropped'
+                ticket.stage = 'released'
+                ticket.stageGroup = 'ended'
+                ticket.closedAt = ticket.updatedAt
+              }
+              ticket.reports.push({ at: ticket.updatedAt, status: 'released', stage: 'worker', summary: interrupted ? '人工释放（Worker 已中断）' : '人工释放（归档）' })
+              released = true
+            }
+            await store.save(state)
+          })
+          return reply(rpcId, { ok: true, value: { ...(await buildPayload()), released, interrupted } })
+        }
+        if (message.payload.method === 'set-worker-options') {
+          // 前台显式设置 Worker 的推理强度（空字符串 = 回到跟随默认）。
+          const raw = message.payload.payload?.reasoningEffort
+          const effort = typeof raw === 'string' ? raw.trim() : ''
+          if (effort && !REASONING_EFFORTS.includes(effort)) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: `reasoningEffort 只能是 ${REASONING_EFFORTS.join('/')} 或空。` } })
+          }
+          await enqueue(async () => {
+            const state = await store.load()
+            const current = normalizeAgentOptions(state.workerOptions) ?? {}
+            const next = effort ? { ...current, reasoningEffort: effort } : { ...current }
+            if (!effort) delete next.reasoningEffort
+            state.workerOptions = normalizeAgentOptions(next) ?? null
+            await store.save(state)
+          })
+          return reply(rpcId, { ok: true, value: await buildPayload() })
         }
         if (message.payload.method === 'mandate-revoke') {
           // 只允许人从前台撤销授权：撤销后 Router 不能再 ticket_send / ticket_retry 该工单。

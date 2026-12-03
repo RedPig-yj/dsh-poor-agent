@@ -67,7 +67,7 @@
 
 | 角色 | 注册内容 |
 | --- | --- |
-| `router` | 9 个工具、`subagent/end` 归档、唤醒队列 drain |
+| `router` | 10 个工具、`subagent/end` 归档、唤醒队列 drain |
 | `worker` | `ticket_report` |
 | `host` | `/api/dsh-poor-agent/state` 状态接口、审批桥、RPC |
 

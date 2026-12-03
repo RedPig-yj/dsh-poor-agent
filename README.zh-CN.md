@@ -47,6 +47,10 @@ Poor Agent 把「编排」从「执行」里拆出来：
 - **状态落盘**：工单存在 SQLite（`state.db`），另导出 `tickets.json`；重启 DSH 后仍在。
 - **工位管理**：只有真正在跑的工单占用并发名额；等人工、待验收、阻塞的工单会立刻让出工位。
 - **失败可重试**：`ticket_retry` 用原任务书重开 Worker，每张工单最多 2 次尝试。
+- **可复用 / 可常驻的 Worker**：`ticket_reuse` 把新任务派给已有的 Worker 会话（沿用它的上下文，不新建 Worker）；
+  `mode: persistent` 的常驻工单关闭后仍留在看板，可手动「释放」，数量受 `maxPersistentWorkers` 限制。
+- **Worker 推理强度**：Router 卡片的下拉（默认 / low / medium / high / max）通过 `agentOptions.reasoningEffort`
+  传给新建 Worker；bundle 配置 `workerAgentOptions` 可给默认值。
 - **授权与复核**：每张工单带一张授权凭证（Mandate）；只有人能在前台撤销，权限变更后需人工确认才能继续派活。
 - **前台工作台**：固定 Router 会话的聊天窗 + 实时工单树 + 权限申请卡片 + 交付文件 + 工作流切换 + 共享记忆。
 - **对话可读性**：回复按 Markdown 渲染（标题、列表、表格、引用、代码块、行内代码、加粗、链接），连续工具调用折叠成一行。
@@ -169,18 +173,22 @@ Router：两张工单都完成了。README 安装段已改写并通过链接检�
 另有机器可读的 `stageGroup`（`queued` / `working` / `waiting` / `review` / `ended`），
 前台的颜色点、工位统计、看板分组都以它为准。
 
+一次性（`ephemeral`）工单关闭后自动归档，移进「已归档」筛选；常驻（`persistent`）工单关闭后仍留在活跃列表，
+带「常驻」徽标，直到点「释放」才归档。
+
 ## 工具
 
 Router 会话：
 
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
-| `ticket_create` | `title`、`brief`、`cwd?` | 建工单并启动 Worker 会话；Worker 只看到 brief |
+| `ticket_create` | `title`、`brief`、`cwd?`、`mode?` | 建工单并启动 Worker 会话；Worker 只看到 brief。`mode` 取 `ephemeral`（默认）或 `persistent` |
 | `ticket_send` | `ticket_id`、`message` | 给 Worker 续派；已结束的会话会被冷恢复 |
 | `ticket_list` | `status?`、`limit?` | 看板：状态、阶段、Worker、更新时间 |
 | `ticket_get` | `ticket_id` | 单张工单全文：brief、摘要、最近 8 条汇报 |
-| `ticket_close` | `ticket_id`、`status?`、`summary?`、`stop_worker?` | 归档，`status` 取 `done`/`failed`/`dropped` |
+| `ticket_close` | `ticket_id`、`status?`、`summary?`、`stop_worker?` | 归档，`status` 取 `done`/`failed`/`dropped`；一次性工单关闭后自动归档 |
 | `ticket_retry` | `ticket_id` | 用原 brief 重开 Worker，最多 2 次尝试 |
+| `ticket_reuse` | `ticket_id`、`title`、`brief` | 把新任务派给已有 Worker 会话：沿用上下文、不新建 Worker，新工单照常写 mandate 与 brief |
 | `deliver_file` | `path`、`caption?` | 把本机文件投到前台，单文件 ≤ 512MB |
 | `memory_read` | — | 读共享记忆 |
 | `memory_save` | `section`、`text` | 写一条记忆：四固定分节、单行 ≤ 200 字、上限 40 条 |
@@ -190,6 +198,17 @@ Worker 会话：
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
 | `ticket_report` | `ticket_id`、`status`、`summary`、`stage?` | 汇报工单状态与结果；这是 Worker 唯一能影响看板的入口 |
+
+## Worker 生命周期、复用与推理强度
+
+- **一次性 / 常驻**：`ticket_create` 的 `mode` 默认 `ephemeral`（关闭即归档）；`persistent` 用于长期协作的
+  Worker——关闭后仍留在活跃列表，点「释放」才归档。常驻数量上限默认 3，`maxPersistentWorkers` 可调 0–8。
+- **复用**：工单展开体的「派新任务」把任务发给该工单的 Worker 会话（`ticket_reuse`），沿用旧上下文；
+  新工单照常写自己的 mandate 与 brief。
+- **推理强度**：Router 卡片「Worker 推理强度」下拉（默认 / low / medium / high / max）通过
+  `agentOptions.reasoningEffort` 传给新建 Worker；对已存在的 Worker 不回溯生效。
+- **归档**：工单区可按「进行中 / 已归档」筛选；`ticket_close` 后一次性工单自动归档，历史保留、默认列表更清爽。
+- **思考过程**：面板头部「思考中…」按钮显示/隐藏 Poor Agent 的 reasoning 折叠块（默认关闭，偏好存 localStorage）。
 
 ## 配置
 
@@ -202,6 +221,8 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
 | `workerPreset` | 字符串 | `super-agent-worker` | 新 Worker 使用的预设 id |
 | `storeDir` | 字符串 | `~/.dsh/super-agent` | 工单、记忆、日志的落盘目录（`$DSH_HOME` 存在时以其为准） |
 | `wakeMergeMs` | 整数 50–60000 | `3000` | 唤醒卡片合并窗口：窗口内的多张卡片合成一条注入 |
+| `maxPersistentWorkers` | 整数 0–8 | `3` | 未归档的常驻（`persistent`）工单上限；超出时 `ticket_create` 直接报错 |
+| `workerAgentOptions` | 对象 | — | 新 Worker 的默认启动参数：`provider`、`model`、`reasoningEffort`（`low`/`medium`/`high`/`max`）。未知字段忽略；前台下拉会覆盖 `reasoningEffort` |
 
 > 注意：上表是**代码默认值**。随包发布的 Router 预设里显式写了 `wakeMergeMs: 5000`，
 > 所以开箱状态下合并窗口是 5 秒；要改就改预设配置，改代码默认值不会影响已装好的预设。
@@ -245,6 +266,9 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
 - **工作流**：不同主题用不同 Router 会话，聊天与工单随工作流切换。
 - **共享记忆**：看板底部逐条查看与删除。
 - **工单操作**：点开可看完整历史，可关闭 / 重试 / 删除记录（运行中的工单需先关闭）。
+- **工单模式**：工单行有「临时 / 常驻」徽标；常驻工单带「释放」按钮，归档它（仍在运行时尽力中断）。
+- **就地复用**：空闲工单的「派新任务」表单把新任务派到该 Worker 的会话上。
+- **进行中 / 已归档筛选**：关闭的一次性工单进「已归档」，不再堆在活跃列表里。
 - **审批过期**：30 分钟无人处理的权限卡自动取消，并释放 Worker。
 - **交付记录**：看板保留最近 200 条交付记录，面板展示最近 50 条。
 - **本地工作台状态**：画布存在浏览器 localStorage（`dsh.super-agent.canvas.v1`），工作流标题存在 `tickets.json` 的 `sessions` 下。
@@ -257,6 +281,7 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
   代码块、行内代码、加粗、链接），代码块有底色与语言标签，流式输出带闪烁光标。
 - 连续的工具调用自动折叠为「⚙ 工具调用 N」一行，点开才看具体命令与参数，避免淹没结论。
 - 输出有主次：结论段落保持正文大小，标题/代码/表格各自成块，长对话更容易扫读。
+- 思考过程不混进正文：面板头部的「思考中…」开关展开一个可折叠、可滚动的 reasoning 块。
 
 ## 限制与取舍
 
