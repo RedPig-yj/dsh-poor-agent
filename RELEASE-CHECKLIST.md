@@ -1,20 +1,20 @@
-# 发布清单 · v2.1.1
+# 发布清单 · v2.1.6
 
 无 VPN 环境下的发布流程。分三段：**本地打包 → npm 直连发布 → GitHub（或 Gitee）上线**。
 每一条都能独立勾选，卡住时按「失败怎么办」那一行处理，不要跳步。
 
-> 目标产物：npm 上可安装的 `dsh-poor-agent@2.1.1` + GitHub 仓库 `RedPig-yj/dsh-poor-agent` + Release（附 tgz）。
+> 目标产物：npm 上可安装的 `dsh-poor-agent@2.1.6` + GitHub 仓库 `RedPig-yj/dsh-poor-agent` + Release（附 tgz）。
 
 ---
 
 ## 0. 发布前自查（10 分钟）
 
-- [ ] 版本号统一为 `2.1.1`：与内部版本一致，不再维护 0.x 对外号
+- [ ] 版本号统一为 `2.1.6`：与内部版本一致，不再维护 0.x 对外号
 - [ ] 注意：npm 账号尚未注册成功，本清单第 2–3 节**暂缓执行**；本轮只做第 1 节本地打包校验
 - [ ] `package.json` 的 `private` 已删掉（留着 `private: true` 会被 npm 拒绝发布）
 - [ ] `name` 改成 `dsh-poor-agent`，且 `cordis.patch.yml` 里的插件行名与之一致 —— 见
       [CONTRIBUTING.md](CONTRIBUTING.md#发布产物与包名)
-- [ ] `CHANGELOG.md` 顶部有 `## [2.1.1] - 2026-12-03`
+- [ ] `CHANGELOG.md` 顶部有 `## [2.1.6] - 2026-12-03`
 - [ ] `LICENSE` 版权行为 `Copyright (c) 2026 RedPig-yj`
 - [ ] 仓库里没有遗留的内部占位注释（`grep -rn "TODO" .` 只应命中设计性 TODO；发布前确认）
 - [ ] 文档里没有本机路径、内部 profile 名、账号信息（`grep -rn "C:\\\\Users" .`）
@@ -32,7 +32,7 @@
 - [ ] 输出里应该只有：`index.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`icon.svg`、`README.md`、`README.zh-CN.md`、`docs/ARCHITECTURE.md`、`package.json`、`LICENSE`
 - [ ] 若出现 `test/`、`docs/`、运行时数据 → 回头改 `package.json` 的 `files`，不要靠 `.npmignore`
 - [ ] 确认 `README.md`（英文）与 `README.zh-CN.md` 已经就位，`files` 里两个都加上
-- [ ] 真打包留档：`npm pack` → 得到 `dsh-poor-agent-2.1.1.tgz`（Release 要挂它）
+- [ ] 真打包留档：`npm pack` → 得到 `dsh-poor-agent-2.1.6.tgz`（Release 要挂它）
 
   > 失败怎么办：`npm pack --dry-run` 报 `EPERM`/`ENOENT` 多半是当前目录权限或 Node 版本过低；
   > 换到用户目录下重试，不要用管理员终端硬跑。
@@ -78,7 +78,7 @@
   > 失败怎么办：
   > - `402 Payment Required` → 包名/作用域需要付费命名空间，改无作用域名或换名；
   > - 网络超时（无 VPN 常见）→ `npm publish --fetch-timeout=120000 --fetch-retries=5`，仍失败就换时段重试，**不要**换镜像；
-  > - 发错内容 → 24 小时内 `npm unpublish dsh-poor-agent@2.1.1`，超过 24 小时改用 `npm deprecate` + 发 `2.1.2`。
+  > - 发错内容 → 24 小时内 `npm unpublish dsh-poor-agent@2.1.6`，超过 24 小时改用 `npm deprecate` + 发 `2.1.7`。
 
 ## 4. 上线 GitHub（路径 A）或 Gitee 镜像（路径 B）
 
@@ -91,12 +91,12 @@
       `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`CHANGELOG.md`、`SECURITY.md`、
       `CODE_OF_CONDUCT.md`、`LICENSE`、`.gitignore`、`.github/`、`RELEASE-CHECKLIST.md`、
       `index.js`、`client.js`、`cordis.patch.yml`、`package.json`、`locale/`、`docs/`、`test/`、`icon.svg`
-- [ ] 提交信息：`chore: sync Poor Agent 2.1.1 into open-source release`
+- [ ] 提交信息：`chore: sync Poor Agent 2.1.6 into open-source release`
 - [ ] 确认 `.github/ISSUE_TEMPLATE/` 与 `PULL_REQUEST_TEMPLATE.md` 上传成功（网页上传对隐藏目录偶尔丢文件，逐个核对）
 - [ ] 确认仓库首页渲染正常：README 里的相对链接（`CONTRIBUTING.md`、`docs/ARCHITECTURE.md`）能点开
-- [ ] 打 tag：Releases → Draft a new release → tag `v2.1.1` → target 选 `main`
-- [ ] 标题：`Poor Agent v2.1.1`；说明直接粘 `CHANGELOG.md` 的 `## [2.1.1]` 段
-- [ ] 附件上传 `dsh-poor-agent-2.1.1.tgz`（第 1 节产物）
+- [ ] 打 tag：Releases → Draft a new release → tag `v2.1.6` → target 选 `main`
+- [ ] 标题：`Poor Agent v2.1.6`；说明直接粘 `CHANGELOG.md` 的 `## [2.1.6]` 段
+- [ ] 附件上传 `dsh-poor-agent-2.1.6.tgz`（第 1 节产物）
 - [ ] 勾选 `Set as the latest release` → Publish release
 - [ ] 仓库 Settings → Security → 确认 Private vulnerability reporting 已开启（SECURITY.md 指向的入口依赖它）
 
@@ -107,7 +107,7 @@
 - [ ] 在 Gitee 建同名公开仓库 `dsh-poor-agent`（需实名认证才能公开）
 - [ ] 优先用 Gitee「从 GitHub 导入仓库」入口同步（省去重复上传）
 - [ ] 若导入入口不可用：本地 `git remote add gitee <仓库地址>` → `git push gitee main --tags`
-- [ ] Gitee 侧创建 `v2.1.1` 发行版，说明与 GitHub Release 保持一致，附件同样挂 tgz
+- [ ] Gitee 侧创建 `v2.1.6` 发行版，说明与 GitHub Release 保持一致，附件同样挂 tgz
 - [ ] 在两个 README 顶部互相注明镜像地址（可选，但建议写清「以 GitHub 为准」）
 
 ## 5. 发布后验证（必做，20 分钟）
@@ -122,9 +122,9 @@
 
 ## 6. 回滚预案
 
-- [ ] 24 小时内发现严重问题：`npm unpublish dsh-poor-agent@2.1.1 --force`（同版本号不可再发，需改版本）
-- [ ] 超过 24 小时：`npm deprecate dsh-poor-agent@2.1.1 "存在严重问题，请升级到 2.1.2"` → 立刻发补丁版
-- [ ] GitHub Release：编辑为 Pre-release 或删除 tag（`git push --delete origin v2.1.1`）
+- [ ] 24 小时内发现严重问题：`npm unpublish dsh-poor-agent@2.1.6 --force`（同版本号不可再发，需改版本）
+- [ ] 超过 24 小时：`npm deprecate dsh-poor-agent@2.1.6 "存在严重问题，请升级到 2.1.7"` → 立刻发补丁版
+- [ ] GitHub Release：编辑为 Pre-release 或删除 tag（`git push --delete origin v2.1.6`）
 - [ ] 在 issue 置顶说明影响范围与绕过方式
 
 ## 7. 发布后 24 小时

@@ -28,7 +28,7 @@ Poor Agent 把「编排」从「执行」里拆出来：
 | 主控上下文 | 混入所有执行噪音 | 只保留需求、工单摘要、验收结论 |
 | 长任务期间 | 会话被占住 | 派单后立即回复，可继续对话 |
 | 多任务 | 排队 | 默认 5 个 Worker 并行 |
-| 失败处理 | 在同一上下文里反复重试 | 单独重试，最多 2 次，不污染主控 |
+| 失败处理 | 在同一上下文里反复重试 | 单独重试，次数可配（默认 3 次），不污染主控 |
 | 过程可追溯 | 只有一段聊天记录 | 每张工单有状态、阶段、汇报历史、授权记录 |
 | 结果交付 | 散落在对话里 | 工单摘要 + `deliver_file` 交付记录 |
 
@@ -46,13 +46,17 @@ Poor Agent 把「编排」从「执行」里拆出来：
 - **可续派**：Worker 报 `waiting`/`blocked` 时，问题转到你面前；你回答后，同一张工单、同一个 Worker 接着干，不必重建上下文。
 - **状态落盘**：工单存在 SQLite（`state.db`），另导出 `tickets.json`；重启 DSH 后仍在。
 - **工位管理**：只有真正在跑的工单占用并发名额；等人工、待验收、阻塞的工单会立刻让出工位。
-- **失败可重试**：`ticket_retry` 用原任务书重开 Worker，每张工单最多 2 次尝试。
+- **失败可重试**：`ticket_retry` 用原任务书重开 Worker，上限由 `maxAttempts` 控制（默认 3 次）；重试的 Worker
+  名字带 `-r<n>` 后缀，不会和上一轮会话撞车。
+- **可写目录与能力申请**：派单时用 `writable_roots` 追加工作区外的已存在目录；Worker 运行中发现需要更大权限时
+  用 `capability_request` 向主控/前台申请，人点「批准」才生效——**提权在 Worker 子会话里是 fail-closed 的，重试没用**。
+- **破坏性操作护栏**：删除、移动、清空类 shell 命令，以及覆盖已存在文件的 `write`，默认被硬拦并挂到前台「允许一次」。
 - **可复用 / 可常驻的 Worker**：`ticket_reuse` 把新任务派给已有的 Worker 会话（沿用它的上下文，不新建 Worker）；
   `mode: persistent` 的常驻工单关闭后仍留在看板，可手动「释放」，数量受 `maxPersistentWorkers` 限制。
 - **Worker 推理强度**：Router 卡片的下拉（默认 / low / medium / high / max）通过 `agentOptions.reasoningEffort`
   传给新建 Worker；bundle 配置 `workerAgentOptions` 可给默认值。
 - **授权与复核**：每张工单带一张授权凭证（Mandate）；只有人能在前台撤销，权限变更后需人工确认才能继续派活。
-- **前台工作台**：固定 Router 会话的聊天窗 + 实时工单树 + 权限申请卡片 + 交付文件 + 工作流切换 + 共享记忆。
+- **前台工作台**：固定 Router 会话的聊天窗 + 实时工单树 + 权限 / 能力 / 破坏性操作三类卡片 + 交付文件 + 工作流切换 + 共享记忆。
 - **对话可读性**：回复按 Markdown 渲染（标题、列表、表格、引用、代码块、行内代码、加粗、链接），连续工具调用折叠成一行。
 - **零额外依赖**：插件本身不拉运行时依赖，存储用 Node 内置 `node:sqlite`（不可用时自动回退 JSON）。
 
@@ -173,6 +177,9 @@ Router：两张工单都完成了。README 安装段已改写并通过链接检�
 另有机器可读的 `stageGroup`（`queued` / `working` / `waiting` / `review` / `ended`），
 前台的颜色点、工位统计、看板分组都以它为准。
 
+两类「等人」的 `waiting` 细分阶段：`waiting / capability`（Worker 调了 `capability_request`，等批准）与
+`waiting / ops`（有破坏性操作等批准）；两者都不占工位。
+
 一次性（`ephemeral`）工单关闭后自动归档，移进「已归档」筛选；常驻（`persistent`）工单关闭后仍留在活跃列表，
 带「常驻」徽标，直到点「释放」才归档。
 
@@ -182,22 +189,24 @@ Router 会话：
 
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
-| `ticket_create` | `title`、`brief`、`cwd?`、`mode?` | 建工单并启动 Worker 会话；Worker 只看到 brief。`mode` 取 `ephemeral`（默认）或 `persistent` |
+| `ticket_create` | `title`、`brief`、`cwd?`、`mode?`、`writable_roots?` | 建工单并启动 Worker 会话；Worker 只看到 brief。`mode` 取 `ephemeral`（默认）或 `persistent`。`writable_roots` 追加工作区外**已存在**的目录（不存在直接报错） |
 | `ticket_send` | `ticket_id`、`message` | 给 Worker 续派；已结束的会话会被冷恢复 |
 | `ticket_list` | `status?`、`limit?` | 看板：状态、阶段、Worker、更新时间 |
 | `ticket_get` | `ticket_id` | 单张工单全文：brief、摘要、最近 8 条汇报 |
-| `ticket_close` | `ticket_id`、`status?`、`summary?`、`stop_worker?` | 归档，`status` 取 `done`/`failed`/`dropped`；一次性工单关闭后自动归档 |
-| `ticket_retry` | `ticket_id` | 用原 brief 重开 Worker，最多 2 次尝试 |
+| `ticket_close` | `ticket_id`、`status?`、`summary?`、`stop_worker?` | 归档，`status` 取 `done`/`failed`/`dropped`；一次性工单关闭后自动归档，可写根同时释放 |
+| `ticket_retry` | `ticket_id` | 用原 brief 重开 Worker，上限 `maxAttempts`（默认 3）；重试名带 `-r<n>` |
 | `ticket_reuse` | `ticket_id`、`title`、`brief` | 把新任务派给已有 Worker 会话：沿用上下文、不新建 Worker，新工单照常写 mandate 与 brief |
 | `deliver_file` | `path`、`caption?` | 把本机文件投到前台，单文件 ≤ 512MB |
 | `memory_read` | — | 读共享记忆 |
 | `memory_save` | `section`、`text` | 写一条记忆：四固定分节、单行 ≤ 200 字、上限 40 条 |
+| `write` / `edit` | `file_path`、`content` 等 | Host 自带文件工具：新建文件免审批；覆盖已存在文件会被拦下并登记「待批准」 |
 
 Worker 会话：
 
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
-| `ticket_report` | `ticket_id`、`status`、`summary`、`stage?` | 汇报工单状态与结果；这是 Worker 唯一能影响看板的入口 |
+| `ticket_report` | `ticket_id`、`status`、`summary`、`stage?` | 汇报工单状态与结果；这是 Worker 唯一能影响看板的入口（`summary` 建议 ≤ 2 句） |
+| `capability_request` | `ticket_id`、`kind`、`target?`、`reason` | 申请权限：`writable_dir`（追加可写目录，需填 `target`）或 `full_access`（提升为 `danger-full-access`）。提交后本轮结束，等前台批准 |
 
 ## Worker 生命周期、复用与推理强度
 
@@ -210,6 +219,39 @@ Worker 会话：
 - **归档**：工单区可按「进行中 / 已归档」筛选；`ticket_close` 后一次性工单自动归档，历史保留、默认列表更清爽。
 - **思考过程**：面板头部「思考中…」按钮显示/隐藏 Poor Agent 的 reasoning 折叠块（默认关闭，偏好存 localStorage）。
 
+## 可写目录与能力申请
+
+Worker 默认只能写自己的 cwd。要写工作区之外的目录，走两条路：
+
+- **派单时给**：`ticket_create(title="导出报表", brief="写到 D:\\exports\\report.csv", writable_roots=["D:\\exports"])`。
+  目录必须已存在且是目录，否则 `ticket_create` 直接报错、不启动 Worker；`ticket_close` 时释放，重试时重新登记。
+  不要给整盘（`C:\\`）或用户主目录，按需给最窄的目录。
+- **运行中申请**：Worker 用 `capability_request(ticket_id, kind="writable_dir", target="D:\\exports", reason="…")`，
+  或 `kind="full_access"`。提交后 Worker 本轮结束，前台出现「能力申请」卡片；点「批准」后 Host 立刻登记可写根
+  （`full_access` 则把该 Worker 提升为 `danger-full-access`），再把「已授权，请继续」发回 Worker；点「拒绝」工单进
+  `blocked / capability-denied`，Worker 不会继续。
+
+只对文件工具有效：可写根放开的是 `read` / `write` / `edit`，`pwsh` / `bash` 子进程仍按会话启动时的沙箱根限制。
+需要 shell 写工作区外时，把命令放到顶层会话执行（会弹前台审批），或改用 `%TEMP%` 等平台白名单目录。
+
+> 为什么不能直接提权：Worker 子会话里的 `sandbox_permissions` 是 fail-closed 的，带 `danger-full-access` 重试只会拿到固定
+> 拒绝文本，不会进审批、也不会出卡片。**不要让 Worker 重试提权**，用 `capability_request`。
+
+## 破坏性操作护栏（v2.1.6）
+
+删除、移动、清空、覆盖已有文件这类操作不再只靠提示词自律：
+
+- **shell 命令**：`pwsh` / `bash` 命中 `Remove-Item`、`Clear-Content`、`Move-Item`、`Rename-Item`、`rm`、`del`、`mv`、
+  `rmdir`、`unlink`、`truncate`、`git clean`、`git reset --hard`、`reg delete` 等模式 → 命令不执行，前台出现
+  「破坏性操作待批准」卡片（命令、所属工单、允许一次 / 拒绝）。
+- **文件工具**：Host 自带的 `write` 写**已存在**的文件会被拦下并登记待批准（新建文件不受影响）；
+  官方 `tool-fs` 的 `applyPatch` / `write` / `edit` 在预设里已关闭，避免从官方工具绕过。
+- **放行是一次性的**：点「允许一次」只对当前 Agent 的同一个命令/路径生效，10 分钟后失效；工单回到 `running`，
+  Worker 收到 `[ops_granted]`，可重试一次。点「拒绝」则工单进 `blocked / ops-denied`，Worker 需说明原因并汇报阻塞。
+- 命令行识别是正则启发式，混淆写法（变量拼接、编码执行）可能绕过；真正的数据安全仍建议保持 `workspace-write`
+  并配合 DSH 审批策略。
+- 受控环境可用 `allowDestructiveOps: true` 关掉拦截（默认关闭）。
+
 ## 配置
 
 bundle 行里的 `config`（一般不用手改，默认值即可用）：
@@ -221,6 +263,9 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
 | `workerPreset` | 字符串 | `super-agent-worker` | 新 Worker 使用的预设 id |
 | `storeDir` | 字符串 | `~/.dsh/super-agent` | 工单、记忆、日志的落盘目录（`$DSH_HOME` 存在时以其为准） |
 | `wakeMergeMs` | 整数 50–60000 | `3000` | 唤醒卡片合并窗口：窗口内的多张卡片合成一条注入 |
+| `wakeFastMs` | 整数 0–60000 | `800` | 单张卡片最多等这么久就注入（不超过 `wakeMergeMs`）；设 `0` 恢复「攒满窗口再发」 |
+| `maxAttempts` | 整数 1–9 | `3` | 单张工单 `ticket_retry` 的次数上限 |
+| `allowDestructiveOps` | 布尔 | `false` | 为 `true` 时跳过破坏性操作拦截（仅限受控环境） |
 | `maxPersistentWorkers` | 整数 0–8 | `3` | 未归档的常驻（`persistent`）工单上限；超出时 `ticket_create` 直接报错 |
 | `workerAgentOptions` | 对象 | — | 新 Worker 的默认启动参数：`provider`、`model`、`reasoningEffort`（`low`/`medium`/`high`/`max`）。未知字段忽略；前台下拉会覆盖 `reasoningEffort` |
 
@@ -250,6 +295,10 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
 | `effects.json` | 持久化副作用队列（唤醒注入）；失败按 2s/6s/18s/60s/180s 退避，5 次后标 `dead` |
 | `MEMORY.md` | 共享记忆，四固定分节，上限 40 条 / 16KB |
 | `wake-log.jsonl` | 每次唤醒尝试的 `ok` / `channel` / `error`，排障用 |
+| `phases.jsonl` | 阶段埋点：`dispatched` / `worker_started` / `worker_ready` / `wake_queued` / `wake_delivered` |
+| `approvals-log.jsonl` | 审批事件：`request` / `delegated` / `decided`，查「为什么没弹卡片」 |
+| `pending-ops.json` | 待批准的破坏性操作（最近 100 条） |
+| `destructive-allow.json` | 一次性放行记录（命令/路径 + Agent，10 分钟过期） |
 | `host-rpc.json` | Host 状态接口注册结果，`ok: true` 表示前台数据源可用 |
 | `client-log.jsonl` / `client-graph.json` | 前端登记与诊断 |
 
@@ -262,6 +311,9 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
 - **右侧**：状态计数 + 实时工单树；点开工单可看阶段、Worker、摘要、最近汇报，并能直接打开 Worker 会话。
 - **权限申请**：Router/Worker 请求工具权限时，面板顶部弹出卡片，可「允许一次」或「拒绝」；
   工单上还能单独调整 `read-only` / `workspace-write` / `danger-full-access`。
+- **能力申请**：Worker 调 `capability_request` 后出现卡片（工单、类型、目标目录、原因），「批准」会立即放开对应权限并唤醒 Worker。
+- **破坏性操作待批准**：待执行的删除/移动/覆盖操作列在这里，逐条「允许一次 / 拒绝」。
+- **对话重试**：固定 Router 会话打不开时，聊天区会显示错误条和「重试 / 新建工作流」，不用刷新页面。
 - **交付文件**：`deliver_file` 投递的图片、视频、音频、文档在这里按时间列出，可预览、播放、下载。
 - **工作流**：不同主题用不同 Router 会话，聊天与工单随工作流切换。
 - **共享记忆**：看板底部逐条查看与删除。
@@ -289,6 +341,9 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
 - **Worker 不能再委派**（`maxDepth: 1`）：避免一条链无限套娃。
 - **单机单进程**：没有多实例协调；两台机器共享一个 `storeDir` 不在支持范围。
 - **授权不是沙箱**：Mandate 只约束「主控还能不能让 Worker 继续」，真正的权限边界仍是 DSH 沙箱与权限预设。
+- **Worker 不能自行提权**：`sandbox_permissions` 在子会话里 fail-closed，只能由人经 `capability_request` 授权；
+  `full_access` 会直接改会话权限预设，属高影响操作，仅给可信工单。
+- **破坏性护栏是启发式**：只挡显式的删除/移动/覆盖动词，混淆写法可能绕过，不替代人工复核与 DSH 审批策略。
 - **审批不持久**：重启后未处理的权限申请会失效，Worker 按挂起策略处理。
 - **自动归档依赖 `subagent/end` 事件**：事件缺失或 Worker 没汇报时，用 `ticket_close` 手动收尾。
 - **前台是轮询的**：面板 2 秒、聊天 0.7 秒；主控本身不轮询。
@@ -307,7 +362,7 @@ bundle 行里的 `config`（一般不用手改，默认值即可用）：
 
 **3. 任务失败了怎么办？**
 Worker 报 `failed` 后，主控会收到卡片。可恢复的失败（环境抖动、命令超时、漏了一步）用 `ticket_retry`
-按原 brief 重开 Worker，每张工单最多 2 次；超过就新建工单。用户明确拒绝过的方案不要靠重试绕过。
+按原 brief 重开 Worker，上限默认 3 次（`maxAttempts` 可调 1–9）；超过就新建工单。用户明确拒绝过的方案不要靠重试绕过。
 Worker 忘了汇报也不会卡死：会话结束时 `subagent/end` 会自动归档。
 
 **4. 能不能离线用？**

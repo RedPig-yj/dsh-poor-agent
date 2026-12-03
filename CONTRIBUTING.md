@@ -67,8 +67,8 @@
 
 | 角色 | 注册内容 |
 | --- | --- |
-| `router` | 10 个工具、`subagent/end` 归档、唤醒队列 drain |
-| `worker` | `ticket_report` |
+| `router` | 12 个工具（10 个工单/交付/记忆工具 + `write` / `edit`）、审批桥、破坏性操作护栏、`subagent/end` 归档、唤醒队列 drain |
+| `worker` | `ticket_report`、`capability_request`（`write` / `edit` 与护栏同样注册） |
 | `host` | `/api/dsh-poor-agent/state` 状态接口、审批桥、RPC |
 
 改 Host 侧逻辑时，注意所有读写都经过进程内的 `enqueue()` 串行队列，避免两个工具同时改 `state.db`。

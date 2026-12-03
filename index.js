@@ -13,7 +13,7 @@
  *   role: 'worker'  → ticket_report
  *   role: 'host'    → 只注册 connection.fetch 的 /api/dsh-poor-agent/state，给 Web 工作台实时读数
  */
-import { promises as fs, mkdirSync, statSync, readFileSync, renameSync } from 'node:fs'
+import { promises as fs, mkdirSync, statSync, readFileSync, renameSync, appendFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import os from 'node:os'
@@ -622,8 +622,8 @@ function newTicketId(state) {
   }
 }
 
-function workerNameFor(id) {
-  return `worker-${id.toLowerCase()}`
+function workerNameFor(id, attempt = 0) {
+  return `worker-${id.toLowerCase()}${attempt > 0 ? `-r${attempt}` : ''}`
 }
 
 function findTicket(state, id) {
@@ -661,6 +661,13 @@ function buildWorkerPrompt(ticket, cwd) {
     '',
     '## 环境',
     cwd ? `工作目录：${cwd}` : '工作目录：继承 Router 的当前目录。',
+    ...(Array.isArray(ticket.writableRoots) && ticket.writableRoots.length
+      ? [`额外可写目录（已由主控授权，可直接写入）：${ticket.writableRoots.join('、')}`]
+      : []),
+    '',
+    '## 提权说明',
+    '- 你运行在 Worker 子会话里，沙箱提权（danger-full-access）在 DSH 里是 fail-closed 的：工具会直接拒绝，不会弹审批。不要按提示带 sandbox_permissions 重试，也不要换路径绕过。',
+    '- 需要写工作区外或需要完全访问时，调用 capability_request 发起「能力申请」（kind=writable_dir 填 target 目录；kind=full_access 申请完全访问），然后结束本轮；前台批准后会把权限发给你并让你继续。',
     '',
     '## 汇报规则',
     `- 本工单号是 \`${ticket.id}\`；调用 ticket_report 时 ticket_id 必须填它。`,
@@ -694,8 +701,116 @@ export function apply(ctx, config = {}) {
   // Worker 启动参数：config 给默认值，前台可通过 set-worker-options 覆盖（存 state.workerOptions）。
   const defaultWorkerAgentOptions = normalizeAgentOptions(config?.workerAgentOptions)
   const maxPersistentWorkers = clampInt(config?.maxPersistentWorkers, 3, 0, 8)
+  const maxAttempts = clampInt(config?.maxAttempts, 3, 1, 9)
+  const allowDestructiveOps = config?.allowDestructiveOps === true
   const store = createStore(storeDir)
   const effects = createEffects(storeDir)
+
+  // ---------------------------------------------------------------------------
+  // 破坏性操作护栏（A 场景）：Worker/Router 的「删除 / 移动 / 覆盖已有文件 / 破坏性 shell」
+  // 默认被硬拦下，生成一条待批操作；用户在前台批准后，只放行「下一次」匹配的操作。
+  // 待批操作存独立的 pending-ops.json（同步 I/O，因为 tools.guard 是同步守卫）。
+  // ---------------------------------------------------------------------------
+  const pendingOpsFile = path.join(storeDir, 'pending-ops.json')
+  const DESTRUCTIVE_MARKER = 'DESTRUCTIVE_APPROVAL_REQUIRED'
+  const DESTRUCTIVE_SHELL = /\b(Remove-Item|Remove-ItemProperty|Clear-Content|Move-Item|Rename-Item|rmdir|rd|del|erase|mv|rename|rm|unlink|shred|mkfs|format-volume|diskpart|reg\s+delete|Set-Content\s+-Path\s+[^|]*\s-Value\s*''|git\s+clean|git\s+reset\s+--hard|truncate)\b/i
+  const destructiveOps = []
+  // sessionId（agent id）→ ticketId，用于把 shell 调用归属到工单。
+  const workerTickets = new Map()
+
+  const readPendingOps = () => {
+    try {
+      const raw = JSON.parse(readFileSync(pendingOpsFile, 'utf8'))
+      return Array.isArray(raw) ? raw : []
+    } catch { return [] }
+  }
+  const writePendingOps = (list) => {
+    try {
+      mkdirSync(storeDir, { recursive: true })
+      const tmp = `${pendingOpsFile}.${process.pid}.tmp`
+      writeFileSync(tmp, JSON.stringify(list.slice(-100), null, 2), 'utf8')
+      renameSync(tmp, pendingOpsFile)
+    } catch (error) {
+      ctx.logger?.warn?.(`[super-agent] 写入待批操作失败: ${String(error?.message ?? error)}`)
+    }
+  }
+  const addPendingOp = (op) => {
+    const list = readPendingOps()
+    const entry = { id: nextApprovalId().replace(/^A-/, 'O-'), at: nowIso(), ...op }
+    list.push(entry)
+    writePendingOps(list)
+    destructiveOps.push(entry)
+    return entry
+  }
+  const removePendingOp = async (opId) => {
+    const list = readPendingOps().filter((item) => item.id !== opId)
+    writePendingOps(list)
+    return list
+  }
+  const agentIdOf = (agent) => String(agent?.id ?? agent?.session?.id ?? '')
+  const workerTicketOf = (agentId) => workerTickets.get(agentId)
+
+  const applySandboxPolicy = (exec) => {
+    try {
+      const session = exec?.agent?.session ?? exec?.agent
+      const policy = ctx.get?.('sandboxPolicy')
+      return policy?.resolve ? policy.resolve({ session }) : undefined
+    } catch { return undefined }
+  }
+
+  // 与 ctx.fs 交互的写/编辑工具：覆盖已有文件时先走审批，其余直接写。
+  const fsWrite = async (exec, filePath, content, flags) => {
+    const fsService = ctx.get?.('fs')
+    if (!fsService?.resolve) throw new Error('文件系统服务不可用')
+    const target = await fsService.resolve(filePath, { cwd: exec?.agent?.session?.cwd })
+    const info = await fsService.stat(target)
+    if (info && !(allowDestructiveOps || consumeAllowOnce({ kind: 'overwrite', agentId: agentIdOf(exec?.agent), path: filePath }))) {
+      const existed = await fsService.readText(target).catch(() => '')
+      addPendingOp({ kind: 'overwrite', tool: 'write', agentId: agentIdOf(exec?.agent), ticketId: workerTicketOf(agentIdOf(exec?.agent)) ?? null, path: filePath, before: existed, after: content })
+      throw new Error(`${DESTRUCTIVE_MARKER} 覆盖已有文件需要用户确认：${filePath}。操作已登记到前台「破坏性操作」卡片，等待批准；本轮请 ticket_report(status="waiting", stage="approval", summary="等待覆盖确认：<path>") 结束。`)
+    }
+    const outcome = await fsService.writeText(target, content, info ? { kind: 'replaceIfVersion', version: info.version } : { kind: 'createIfAbsent' }, exec?.signal, applySandboxPolicy(exec))
+    return outcome
+  }
+  const fsEdit = async (exec, filePath, oldString, newString, replaceAll) => {
+    const fsService = ctx.get?.('fs')
+    if (!fsService?.resolve) throw new Error('文件系统服务不可用')
+    const target = await fsService.resolve(filePath, { cwd: exec?.agent?.session?.cwd })
+    const info = await fsService.stat(target)
+    if (!info) throw new Error(`文件不存在：${filePath}`)
+    const outcome = await fsService.editText(target, { oldString, newString, replaceAll: Boolean(replaceAll) }, undefined, exec?.signal, applySandboxPolicy(exec))
+    return outcome
+  }
+
+  // 一次性放行：approve 后写入 destructive-allow.json，守卫/写入工具读到即消费。
+  const allowOnceFile = path.join(storeDir, 'destructive-allow.json')
+  const readAllowOnce = () => {
+    try {
+      const raw = JSON.parse(readFileSync(allowOnceFile, 'utf8'))
+      return Array.isArray(raw) ? raw : []
+    } catch { return [] }
+  }
+  const writeAllowOnce = (list) => {
+    try {
+      mkdirSync(storeDir, { recursive: true })
+      const tmp = `${allowOnceFile}.${process.pid}.tmp`
+      writeFileSync(tmp, JSON.stringify(list.slice(-50), null, 2), 'utf8')
+      renameSync(tmp, allowOnceFile)
+    } catch { /* 放行文件写失败时按拒绝处理 */ }
+  }
+  const addAllowOnce = (entry) => {
+    const list = readAllowOnce().filter((item) => Date.now() - Number(item.at ?? 0) < 10 * 60 * 1000)
+    list.push({ ...entry, at: Date.now() })
+    writeAllowOnce(list)
+  }
+  const consumeAllowOnce = (match) => {
+    const list = readAllowOnce()
+    const index = list.findIndex((item) => item.kind === match.kind && item.agentId === match.agentId && (match.path === undefined || item.path === match.path))
+    if (index < 0) return false
+    list.splice(index, 1)
+    writeAllowOnce(list)
+    return true
+  }
 
   // ---------------------------------------------------------------------------
   // M1 事件驱动唤醒：Worker 汇报 / 会话结束 → 向 Router 会话注入一条短卡片，
@@ -706,10 +821,19 @@ export function apply(ctx, config = {}) {
   // ---------------------------------------------------------------------------
   const WAKE_STATUSES = new Set(['waiting', 'blocked', 'ready', 'failed', 'done'])
   const WAKE_MERGE_MS = clampInt(config.wakeMergeMs, 3000, 50, 60000)
+  const WAKE_FAST_MS = Math.min(clampInt(config.wakeFastMs, 800, 0, 60000), WAKE_MERGE_MS)
   const wakeQueue = new Map()
   let wakeTimer = null
 
   const sessionControllerService = () => (typeof ctx.get === 'function' ? ctx.get('sessionController') : undefined)
+
+  /** 轻量阶段耗时埋点：写 <storeDir>/phases.jsonl，供实验脚本统计各阶段耗时。 */
+  const appendPhase = (ticketId, phase, detail = {}) => {
+    try {
+      mkdirSync(storeDir, { recursive: true })
+      appendFileSync(path.join(storeDir, 'phases.jsonl'), JSON.stringify({ at: new Date().toISOString(), ticketId, phase, ...detail }) + '\n', 'utf8')
+    } catch { /* 埋点失败不影响主流程 */ }
+  }
 
   const appendWakeLog = async (entry) => {
     try {
@@ -718,6 +842,14 @@ export function apply(ctx, config = {}) {
     } catch {
       // 诊断日志不是功能依赖
     }
+  }
+
+  /** 审批审计：记录每一次 approval/request（匹配/转交/裁决），用于排查权限申请为何没弹到前台。 */
+  const appendApprovalLog = (entry) => {
+    try {
+      mkdirSync(storeDir, { recursive: true })
+      appendFileSync(path.join(storeDir, 'approvals-log.jsonl'), `${JSON.stringify({ at: nowIso(), ...entry })}\n`, 'utf8')
+    } catch { /* 审计日志失败不影响审批本身 */ }
   }
 
   const buildWakeCard = (ticket, status, stage, summary) => {
@@ -797,6 +929,7 @@ export function apply(ctx, config = {}) {
     const batch = [...wakeQueue.entries()]
     wakeQueue.clear()
     for (const [sessionId, cards] of batch) {
+      appendPhase(null, 'wake_queued', { sessionId, cards: cards.length })
       void effects.push({ kind: 'wake', payload: { sessionId, cards } })
         .then(() => drainEffects())
         .catch((error) => ctx.logger?.warn?.(`[super-agent] effects 入队失败: ${String(error?.message ?? error)}`))
@@ -815,6 +948,7 @@ export function apply(ctx, config = {}) {
         try {
           const channel = await injectWakeOnce(effect.payload.sessionId, effect.payload.cards)
           await effects.finish(effect.id, true)
+          appendPhase(null, 'wake_delivered', { channel, cards: effect.payload.cards.length })
           void appendWakeLog({ ok: true, sessionId: effect.payload.sessionId, cards: effect.payload.cards.length, attempt: effect.attempts, channel })
         } catch (error) {
           await effects.finish(effect.id, false, error)
@@ -839,11 +973,18 @@ export function apply(ctx, config = {}) {
     const list = wakeQueue.get(routerSessionId) ?? []
     list.push(card)
     wakeQueue.set(routerSessionId, list)
+    // 自适应合并：只有一张卡片时最多等 wakeFastMs（默认 800ms）；
+    // 同一会话的第二张卡片到达就立刻合并发出，避免小任务白等整个窗口。
+    if (list.length >= 2) {
+      if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null }
+      flushWakes()
+      return
+    }
     if (wakeTimer) return
     wakeTimer = setTimeout(() => {
       wakeTimer = null
       flushWakes()
-    }, WAKE_MERGE_MS)
+    }, WAKE_FAST_MS)
     wakeTimer.unref?.()
   }
 
@@ -925,6 +1066,59 @@ export function apply(ctx, config = {}) {
     const session = agentSessionById(sessionId)
     if (!presets || typeof presets.current !== 'function' || !session) return null
     try { return presets.current(session) } catch { return null }
+  }
+
+  // 可写目录：Worker 子会话的 danger-full-access 提权在 DSH 里是 fail-closed 的
+  //（工具层直接拒绝，不会进入 approval/request），所以需要写工作区外时，走 sandbox-policy 的
+  // registerWritableRoot：把指定目录追加为 workspace-write 的可写根，无需提权。
+  const workerRoots = new Map() // workerSessionId -> disposers[]
+  const registerWorkerRoots = (sessionId, roots) => {
+    if (!Array.isArray(roots) || roots.length === 0) return []
+    const policy = typeof ctx.get === 'function' ? ctx.get('sandboxPolicy') : undefined
+    if (!policy || typeof policy.registerWritableRoot !== 'function') {
+      ctx.logger?.warn?.('[super-agent] sandboxPolicy.registerWritableRoot 不可用，无法追加可写目录')
+      return []
+    }
+    const session = agentSessionById(sessionId)
+    if (!session) {
+      ctx.logger?.warn?.(`[super-agent] 找不到 Worker 会话 ${sessionId}，无法追加可写目录`)
+      return []
+    }
+    const disposers = []
+    for (const root of roots) {
+      try {
+        disposers.push(policy.registerWritableRoot(session, root))
+      } catch (error) {
+        ctx.logger?.warn?.(`[super-agent] 追加可写目录 ${root} 失败: ${String(error?.message ?? error)}`)
+      }
+    }
+    const previous = workerRoots.get(sessionId)
+    if (previous) disposers.push(...previous)
+    workerRoots.set(sessionId, disposers)
+    return roots
+  }
+  const releaseWorkerRoots = (sessionId) => {
+    const disposers = workerRoots.get(sessionId)
+    if (!disposers) return
+    workerRoots.delete(sessionId)
+    for (const dispose of disposers) {
+      try { dispose?.() } catch { /* 已失效 */ }
+    }
+  }
+  const normalizeRoots = (roots) => {
+    if (!Array.isArray(roots)) return []
+    const result = []
+    for (const raw of roots) {
+      if (typeof raw !== 'string' || !raw.trim()) continue
+      const resolved = path.resolve(raw.trim())
+      let stat = null
+      try { stat = statSync(resolved) } catch { stat = null }
+      if (!stat || !stat.isDirectory()) {
+        throw new Error(`可写目录不存在或不是目录：${resolved}`)
+      }
+      if (!result.includes(resolved)) result.push(resolved)
+    }
+    return result
   }
 
   // Worker 启动覆盖：前台 set-worker-options 存在 state.workerOptions 时优先，否则用 config 默认。
@@ -1017,6 +1211,75 @@ export function apply(ctx, config = {}) {
   }
 
   // ---------------------------------------------------------------------------
+  // 破坏性操作硬护栏：Worker/Router 的删除、移动、覆盖、破坏性 shell 默认被拒，
+  // 前台批准一次才放行一次。守卫是同步的，因此只做「读放行文件 → 放行/拒绝 + 登记待批」。
+  // ---------------------------------------------------------------------------
+  if (role === 'router' || role === 'worker') {
+    if (typeof ctx.tools?.guard !== 'function') {
+      ctx.logger?.warn?.('[super-agent] 当前宿主不提供 tools.guard，破坏性操作硬护栏不可用')
+    } else {
+      ctx.effect(() => ctx.tools.guard((exec) => {
+      if (allowDestructiveOps) return undefined
+      const name = String(exec?.name ?? '')
+      const args = exec?.args
+      const agentId = agentIdOf(exec?.agent)
+      if (name === 'pwsh' || name === 'bash') {
+        const command = typeof args?.command === 'string' ? args.command : ''
+        if (!command || !DESTRUCTIVE_SHELL.test(command)) return undefined
+        if (consumeAllowOnce({ kind: 'shell', agentId })) return undefined
+        const ticketId = workerTicketOf(agentId) ?? null
+        const entryId = 'O-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
+        addPendingOp({ id: entryId, kind: 'shell', agentId, ticketId, agent: agentId, tool: name, detail: oneLine(command, 300) })
+        return `${DESTRUCTIVE_MARKER} 检测到破坏性命令，已拦截：${oneLine(command, 120)}\n`
+          + '该操作已登记到前台「破坏性操作」卡片，等待用户批准；不要换写法绕过，也不要重试。'
+          + '本轮请用 ticket_report(status="waiting", stage="approval", summary="等待批准破坏性命令：<命令摘要>") 结束。'
+      }
+      return undefined
+    }), 'super-agent: destructive guard')
+    }
+
+    // 自带的 write/edit：覆盖已有文件需一次性批准；edit 只做内容替换，不拦。
+    register(defineTool({
+      name: 'write',
+      description: '创建或完整覆盖一个文件。覆盖已有文件会被护栏拦下并在前台生成「破坏性操作」审批卡片；需要用户批准后重试。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          file_path: { type: 'string', description: '目标文件路径（相对路径按会话目录解析）。' },
+          content: { type: 'string', description: '完整的新文件内容。' },
+        },
+        required: ['file_path', 'content'],
+      },
+      output: textOutput(),
+      async execute(args, exec) {
+        const outcome = await fsWrite(exec, String(args.file_path), String(args.content))
+        return { message: `${outcome.operation === 'create' ? '已创建' : '已更新'} ${outcome.after.length} 字符。` }
+      },
+    }))
+    register(defineTool({
+      name: 'edit',
+      description: '对文件做一次字面量替换（old_string → new_string）。要求唯一匹配，除非 replace_all。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          file_path: { type: 'string' },
+          old_string: { type: 'string' },
+          new_string: { type: 'string' },
+          replace_all: { type: 'boolean', description: '替换所有匹配（默认只允许唯一匹配）。' },
+        },
+        required: ['file_path', 'old_string', 'new_string'],
+      },
+      output: textOutput(),
+      async execute(args, exec) {
+        await fsEdit(exec, String(args.file_path), String(args.old_string), String(args.new_string), args.replace_all)
+        return { message: `已编辑 ${args.file_path}。` }
+      },
+    }))
+  }
+
+  // ---------------------------------------------------------------------------
   // Router 工具
   // ---------------------------------------------------------------------------
 
@@ -1048,6 +1311,12 @@ export function apply(ctx, config = {}) {
             enum: TICKET_MODES,
             description: '可选：ephemeral（默认，一次性，关闭后归档）或 persistent（常驻 Worker，可复用继续派活，受 maxPersistentWorkers 限制）。',
           },
+          writable_roots: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '可选：需要额外写入的绝对目录列表（工作区外）。Worker 子会话的提权审批在 DSH 里是 fail-closed，'
+              + '不会弹审批；要写工作区外，请用这个参数把目录追加为可写根（目录必须已存在）。不要给整盘。',
+          },
         },
         required: ['title', 'brief'],
       },
@@ -1062,6 +1331,7 @@ export function apply(ctx, config = {}) {
         if (!brief) throw new Error('brief 不能为空')
         const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined
         const mode = TICKET_MODES.includes(args.mode) ? args.mode : 'ephemeral'
+        const writableRoots = normalizeRoots(args.writable_roots)
 
         return enqueue(async () => {
           const state = await store.load()
@@ -1094,6 +1364,7 @@ export function apply(ctx, config = {}) {
             attempts: 0,
             summary: '',
             cwd: cwd ?? null,
+            writableRoots,
             routerSessionId: parent.id,
             workerName: null,
             workerSessionId: null,
@@ -1118,6 +1389,7 @@ export function apply(ctx, config = {}) {
             revokedAt: null,
           })
           await store.save(state)
+          appendPhase(id, 'dispatched', { mode: ticket.mode ?? 'ephemeral' })
 
           try {
             const started = await ctx.subagents.startActivation({
@@ -1141,6 +1413,9 @@ export function apply(ctx, config = {}) {
             ticket.updatedAt = nowIso()
             ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'working', summary: `Worker ${started.name} 已启动` })
             await store.save(state)
+            appendPhase(id, 'worker_started', { worker: String(started.childId) })
+            if (writableRoots.length) registerWorkerRoots(ticket.workerSessionId, writableRoots)
+            workerTickets.set(ticket.workerSessionId, ticket.id)
             return {
               message: `已创建 ${id}，Worker「${started.name}」已启动。\n标题：${ticket.title}\n下一步：立即回复用户已派发，不要在此等待结果。`,
             }
@@ -1298,6 +1573,7 @@ export function apply(ctx, config = {}) {
             await ctx.subagents.sendMessage(parent, source.workerSessionId, [{ type: 'text', text: prompt }], { signal: exec.signal })
             ticket.updatedAt = nowIso()
             ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'resumed', summary: '新任务已投递给原 Worker' })
+            workerTickets.set(ticket.workerSessionId, ticket.id)
             await store.save(state)
             return {
               message: `已创建 ${id}，复用 Worker「${ticket.workerName ?? source.id}」（原工单 ${source.id}）。\n下一步：回复用户已派发，不要等待结果。`,
@@ -1451,6 +1727,7 @@ export function apply(ctx, config = {}) {
             ticket.archivedAt = ticket.updatedAt
           }
           await store.save(state)
+          if (ticket.workerSessionId) releaseWorkerRoots(ticket.workerSessionId)
           return {
             message: `已关闭 ${ticket.id}：${STATUS_LABEL[status] ?? status}${interrupted ? '（Worker 已请求中断）' : ''}。`,
           }
@@ -1489,8 +1766,8 @@ export function apply(ctx, config = {}) {
           if (!['failed', 'blocked', 'dropped'].includes(ticket.status)) {
             throw new Error(`工单 ${id} 当前状态是 ${ticket.status}，只有 failed/blocked/dropped 可以重试。`)
           }
-          if ((ticket.attempts ?? 0) >= 2) {
-            throw new Error(`工单 ${id} 已重试过 ${ticket.attempts} 次，请新建工单。`)
+          if ((ticket.attempts ?? 0) >= maxAttempts) {
+            throw new Error(`工单 ${id} 已重试过 ${ticket.attempts} 次（上限 ${maxAttempts}），请新建工单。`)
           }
           const active = activeWorkerCount(state)
           if (active >= maxWorkers) {
@@ -1501,7 +1778,7 @@ export function apply(ctx, config = {}) {
             const started = await ctx.subagents.startActivation({
               provider: 'spawn',
               label: `Ticket ${ticket.id}: ${ticket.title}`,
-              name: workerNameFor(ticket.id),
+              name: workerNameFor(ticket.id, (ticket.attempts ?? 0) + 1),
               prompt: [{ type: 'text', text: buildWorkerPrompt(ticket, ticket.cwd ?? undefined) }],
               parent,
               ...(ticket.cwd ? { cwd: ticket.cwd } : {}),
@@ -1521,6 +1798,10 @@ export function apply(ctx, config = {}) {
             ticket.updatedAt = nowIso()
             ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'retrying', summary: `第 ${ticket.attempts} 次尝试，Worker ${started.name} 已启动` })
             await store.save(state)
+            if (Array.isArray(ticket.writableRoots) && ticket.writableRoots.length) {
+              registerWorkerRoots(ticket.workerSessionId, ticket.writableRoots)
+            }
+            workerTickets.set(ticket.workerSessionId, ticket.id)
             return { message: `已重试 ${ticket.id}（第 ${ticket.attempts} 次），Worker「${started.name}」已启动。` }
           } catch (error) {
             ticket.status = 'failed'
@@ -1774,14 +2055,37 @@ export function apply(ctx, config = {}) {
       return store.load().then((state) => {
         const ticket = state.tickets.find((item) => item.workerSessionId === agentId)
         const isRouter = state.routerSessionId === agentId
-        if (!ticket && !isRouter) return next()
+        // 子代理有时以 name 暴露身份；用 workerName 兜底匹配，避免“明明是我们的 Worker 却转交默认审批”。
+        let name = ''
+        try {
+          name = String(ctx.get('subagents')?.namesOf?.(request.agent)?.self ?? '')
+        } catch { /* 忽略：只是兜底匹配 */ }
+        const byName = !ticket && name ? state.tickets.find((item) => item.workerName === name) : null
+        const matched = ticket ?? byName
+        appendApprovalLog({
+          at: nowIso(),
+          event: 'request',
+          agentId,
+          name,
+          matched: Boolean(matched || isRouter),
+          ticketId: matched ? matched.id : null,
+          toolName: typeof request.toolName === 'string' ? request.toolName : 'tool',
+          reason: typeof request.reason === 'string' ? request.reason : '',
+        })
+        if (!matched && !isRouter) {
+          return next().then((outcome) => {
+            appendApprovalLog({ at: nowIso(), event: 'delegated', agentId, ticketId: null, outcome: String(outcome ?? '') })
+            return outcome
+          })
+        }
+        const ticketRef = matched
         return new Promise((resolve) => {
           const id = nextApprovalId()
           const entry = {
             id,
             agentId,
-            ticketId: ticket ? ticket.id : null,
-            scope: ticket ? 'worker' : 'router',
+            ticketId: ticketRef ? ticketRef.id : null,
+            scope: ticketRef ? 'worker' : 'router',
             toolName: typeof request.toolName === 'string' ? request.toolName : 'tool',
             callId: request.callId === undefined ? null : String(request.callId),
             reason: typeof request.reason === 'string' ? request.reason : '',
@@ -1796,6 +2100,7 @@ export function apply(ctx, config = {}) {
             pendingApprovals.delete(id)
             if (request.signal) request.signal.removeEventListener('abort', onAbort)
             resolve(outcome)
+            appendApprovalLog({ at: nowIso(), event: 'decided', id, agentId, ticketId: entry.ticketId, toolName: entry.toolName, outcome })
             recordApprovalStep(entry.ticketId, entry, outcome)
           }
           const onAbort = () => finish('cancelled')
@@ -1861,6 +2166,7 @@ export function apply(ctx, config = {}) {
           reason: entry.reason,
           at: entry.at,
         })),
+        pendingOps: readPendingOps(),
         tickets: state.tickets.slice(-300).map((ticket) => ({
           id: ticket.id,
           title: ticket.title,
@@ -1881,6 +2187,8 @@ export function apply(ctx, config = {}) {
           updatedAt: ticket.updatedAt ?? null,
           closedAt: ticket.closedAt ?? null,
           needsReview: Boolean(ticket.needsReview),
+          pendingCapability: ticket.pendingCapability ?? null,
+          writableRoots: Array.isArray(ticket.writableRoots) ? ticket.writableRoots : [],
           mandate: (() => {
             const mandate = findMandate(state, ticket.id)
             if (!mandate) return null
@@ -2044,7 +2352,7 @@ export function apply(ctx, config = {}) {
             if (!['failed', 'blocked', 'dropped'].includes(ticket.status)) {
               throw new Error(`工单 ${ticketId} 当前状态是 ${ticket.status}，只有 failed/blocked/dropped 可以重试。`)
             }
-            if ((ticket.attempts ?? 0) >= 2) throw new Error(`工单 ${ticketId} 已重试过 ${ticket.attempts} 次，请新建工单。`)
+            if ((ticket.attempts ?? 0) >= maxAttempts) throw new Error(`工单 ${ticketId} 已重试过 ${ticket.attempts} 次（上限 ${maxAttempts}），请新建工单。`)
             const active = activeWorkerCount(current)
             if (active >= maxWorkers) throw new Error(`Worker 已满（${active}/${maxWorkers}），先等其它工单结束。`)
             const routerId = ticket.routerSessionId || current.routerSessionId
@@ -2054,7 +2362,7 @@ export function apply(ctx, config = {}) {
             const started = await ctx.subagents.startActivation({
               provider: 'spawn',
               label: `Ticket ${ticket.id}: ${ticket.title}`,
-              name: workerNameFor(ticket.id),
+              name: workerNameFor(ticket.id, (ticket.attempts ?? 0) + 1),
               prompt: [{ type: 'text', text: buildWorkerPrompt(ticket, ticket.cwd ?? undefined) }],
               parent: agent,
               ...(ticket.cwd ? { cwd: ticket.cwd } : {}),
@@ -2226,6 +2534,115 @@ export function apply(ctx, config = {}) {
           })
           return reply(rpcId, { ok: true, value: await buildPayload() })
         }
+        if (message.payload.method === 'capability-answer') {
+          // 前台对 Worker 的「能力申请」做裁决：授予可写目录或完全访问，然后唤醒 Worker 继续。
+          const ticketId = message.payload.payload?.ticketId
+          const decision = message.payload.payload?.decision
+          if (typeof ticketId !== 'string' || !ticketId) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'ticketId is required.' } })
+          }
+          if (decision !== 'grant' && decision !== 'deny') {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'decision must be grant or deny.' } })
+          }
+          const outcome = await enqueue(async () => {
+            const state = await store.load()
+            const ticket = findTicket(state, ticketId)
+            const request = ticket.pendingCapability
+            if (!request) throw new Error('该工单没有待处理的能力申请。')
+            let granted = false
+            if (decision === 'grant') {
+              if (request.kind === 'writable_dir') {
+                const roots = normalizeRoots([request.target])
+                if (ticket.workerSessionId) registerWorkerRoots(ticket.workerSessionId, roots)
+                ticket.writableRoots = Array.from(new Set([...(ticket.writableRoots ?? []), ...roots]))
+              } else if (request.kind === 'full_access') {
+                applyPreset(ticket.workerSessionId, 'danger-full-access')
+              }
+              granted = true
+            }
+            ticket.pendingCapability = null
+            ticket.lastCapability = { ...request, granted, answeredAt: nowIso() }
+            ticket.status = granted ? 'running' : 'blocked'
+            ticket.stage = granted ? 'capability-granted' : 'capability-denied'
+            ticket.stageGroup = stageGroupFor(ticket.status, ticket.stage)
+            ticket.summary = granted
+              ? `能力申请已批准：${request.kind}${request.target ? ' ' + request.target : ''}`
+              : `能力申请被拒绝：${request.kind}${request.target ? ' ' + request.target : ''}`
+            ticket.updatedAt = nowIso()
+            ticket.reports.push({ at: ticket.updatedAt, status: granted ? 'running' : 'blocked', stage: ticket.stage, summary: ticket.summary })
+            if (ticket.reports.length > 50) ticket.reports = ticket.reports.slice(-50)
+            await store.save(state)
+            return { ticket, granted, request, routerSessionId: ticket.routerSessionId ?? state.routerSessionId }
+          })
+          if (outcome.granted && outcome.ticket.workerSessionId) {
+            // 用 Router 的 Agent 身份把「已授权，请继续」发回 Worker；失败不阻塞裁决结果。
+            try {
+              const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+              const sender = agents?.get?.(outcome.routerSessionId)
+              const body = `[capability_granted] ${outcome.request.kind}${outcome.request.target ? ' ' + outcome.request.target : ''} 已由前台批准，请继续完成工单 ${outcome.ticket.id}。`
+              if (sender && typeof ctx.subagents?.sendMessage === 'function' && outcome.ticket.workerSessionId) {
+                await ctx.subagents.sendMessage(sender, outcome.ticket.workerSessionId, [{ type: 'text', text: body }], {})
+              }
+            } catch (error) {
+              ctx.logger?.warn?.(`[super-agent] capability grant message failed: ${String(error?.message ?? error)}`)
+            }
+          }
+          return reply(rpcId, { ok: true, value: await buildPayload() })
+        }
+        if (message.payload.method === 'ops-answer') {
+          // 前台对「破坏性操作」的裁决：批准 = 只放行一次（shell 或指定文件覆盖）；拒绝 = 通知 Worker 换方案。
+          const opId = message.payload.payload?.opId
+          const decision = message.payload.payload?.decision
+          if (typeof opId !== 'string' || !opId) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'opId is required.' } })
+          }
+          if (decision !== 'allow' && decision !== 'deny') {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'decision must be allow or deny.' } })
+          }
+          const list = readPendingOps()
+          const op = list.find((item) => item.id === opId)
+          if (!op) {
+            return reply(rpcId, { ok: false, error: { code: 'not-pending', message: '该操作已处理或已失效。' } })
+          }
+          writePendingOps(list.filter((item) => item.id !== opId))
+          if (decision === 'allow') {
+            addAllowOnce({ kind: op.kind, agentId: op.agentId, ...(op.path ? { path: op.path } : {}) })
+          }
+          const outcome = await enqueue(async () => {
+            const state = await store.load()
+            const ticket = op.ticketId ? findTicket(state, op.ticketId) : null
+            if (ticket) {
+              ticket.updatedAt = nowIso()
+              ticket.status = decision === 'allow' ? 'running' : 'blocked'
+              ticket.stage = decision === 'allow' ? 'ops-granted' : 'ops-denied'
+              ticket.stageGroup = stageGroupFor(ticket.status, ticket.stage)
+              ticket.summary = `${decision === 'allow' ? '已批准' : '已拒绝'}破坏性操作：${oneLine(op.detail, 160)}`
+              ticket.reports.push({ at: ticket.updatedAt, status: ticket.status, stage: ticket.stage, summary: ticket.summary })
+              if (ticket.reports.length > 50) ticket.reports = ticket.reports.slice(-50)
+              await store.save(state)
+            }
+            return {
+              ticketId: ticket?.id ?? null,
+              targetSessionId: ticket?.workerSessionId ?? op.agentId,
+              routerSessionId: ticket?.routerSessionId ?? state.routerSessionId ?? null,
+            }
+          })
+          try {
+            const body = decision === 'allow'
+              ? `[ops_granted] 用户已批准这次操作（${op.kind}：${oneLine(op.detail, 200)}）。只放行一次，请按原计划重试一次；完成后照常 ticket_report。`
+              : `[ops_denied] 用户拒绝了这次操作（${op.kind}：${oneLine(op.detail, 200)}）。不要换写法绕过，请说明原因并用 ticket_report(status="blocked", ...) 上报。`
+            const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+            const sender = outcome.routerSessionId && agents?.get ? agents.get(outcome.routerSessionId) : undefined
+            if (sender && typeof ctx.subagents?.sendMessage === 'function' && outcome.targetSessionId) {
+              await ctx.subagents.sendMessage(sender, outcome.targetSessionId, [{ type: 'text', text: body }], {})
+            } else if (outcome.targetSessionId) {
+              await injectWakeOnce(outcome.targetSessionId, [body])
+            }
+          } catch (error) {
+            ctx.logger?.warn?.(`[super-agent] ops-answer wake failed: ${String(error?.message ?? error)}`)
+          }
+          return reply(rpcId, { ok: true, value: await buildPayload() })
+        }
         if (message.payload.method === 'approval-answer') {
           // 前台面板对 Worker/Router 权限申请的裁决；结果直接 resolve 等待中的 approval/request。
           const requestId = message.payload.payload?.requestId
@@ -2369,6 +2786,60 @@ export function apply(ctx, config = {}) {
 
   if (role === 'worker') {
     register(defineTool({
+      name: 'capability_request',
+      description:
+        'Worker 专用：当任务需要写工作区外目录、或需要完全访问权限时，向主控/前台发起能力申请。'
+        + '提交后本轮直接结束（状态变 waiting），主控或前台批准后会把权限发给你并让你继续。'
+        + '不要尝试用 sandbox_permissions 提权——Worker 子会话里那条通道是 fail-closed 的。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ticket_id: { type: 'string', description: '工单号。' },
+          kind: {
+            type: 'string',
+            enum: ['writable_dir', 'full_access'],
+            description: 'writable_dir=追加一个可写目录（对文件工具生效）；full_access=把本 Worker 会话提升为完全访问（含 shell）。',
+          },
+          target: { type: 'string', description: 'writable_dir 时填目标绝对目录，必须已存在；full_access 可留空。' },
+          reason: { type: 'string', description: '为什么需要这个权限（一句话，会展示给前台）。' },
+        },
+        required: ['ticket_id', 'kind', 'reason'],
+      },
+      output: textOutput(),
+      isConcurrencySafe: () => false,
+      async execute(args) {
+        const id = String(args.ticket_id ?? '').trim()
+        const kind = String(args.kind ?? '').trim()
+        const reason = String(args.reason ?? '').trim()
+        if (!['writable_dir', 'full_access'].includes(kind)) throw new Error('kind 必须是 writable_dir 或 full_access')
+        if (!reason) throw new Error('reason 不能为空')
+        const target = kind === 'writable_dir' ? String(args.target ?? '').trim() : ''
+        if (kind === 'writable_dir' && !target) throw new Error('writable_dir 需要 target')
+        if (kind === 'writable_dir') normalizeRoots([target])
+        return enqueue(async () => {
+          const state = await store.load()
+          const ticket = findTicket(state, id)
+          ticket.pendingCapability = {
+            id: 'C-' + Math.random().toString(36).slice(2, 8),
+            kind,
+            target,
+            reason,
+            at: nowIso(),
+          }
+          ticket.status = 'waiting'
+          ticket.stage = 'capability'
+          ticket.stageGroup = 'waiting'
+          ticket.summary = `能力申请：${kind}${target ? ' ' + target : ''}（${reason}）`
+          ticket.updatedAt = nowIso()
+          ticket.reports.push({ at: ticket.updatedAt, status: 'waiting', stage: 'capability', summary: ticket.summary })
+          if (ticket.reports.length > 50) ticket.reports = ticket.reports.slice(-50)
+          await store.save(state)
+          return { message: `已提交能力申请（${kind}${target ? ' ' + target : ''}），等待主控/前台批准；本轮请结束。` }
+        })
+      },
+    }))
+    register(defineTool({
       name: 'ticket_report',
       description:
         'Worker 专用：把本工单的状态、阶段和结果摘要写进工单看板，Router 会看到。'
@@ -2411,6 +2882,9 @@ export function apply(ctx, config = {}) {
           // 先登记唤醒（写入 wakeStatuses），再落盘，避免重启后重复唤醒。
           scheduleWake(ticket, status, stage, summary)
           await store.save(state)
+          if (status === 'ready' || status === 'failed' || status === 'blocked' || status === 'dropped') {
+            appendPhase(id, 'worker_' + status, { stage })
+          }
           return { message: `已记录 ${id}：${STATUS_LABEL[status] ?? status}（${stage}）。` }
         })
       },

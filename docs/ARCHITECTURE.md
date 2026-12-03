@@ -103,8 +103,8 @@ dsh-poor-agent/
 一个函数式 Cordis 插件，按 `config.role` 加载三种形态：
 
 - `role: 'host'` — 只注册状态 RPC（`connection.fetch.register`），保证前台在没有 Router 会话时也能读数据；
-- `role: 'router'` — 注册 10 个 Router 工具 + 审批桥 + 唤醒消费者；
-- `role: 'worker'` — 只注册 `ticket_report`。
+- `role: 'router'` — 注册 12 个工具（10 个工单/交付/记忆工具 + 自带 `write` / `edit`）+ 审批桥 + 破坏性操作护栏 + 唤醒消费者；
+- `role: 'worker'` — 只注册 `ticket_report` 与 `capability_request`（`write` / `edit` 与护栏同样注册）。
 
 ### Web 半（`client.js`）
 
@@ -134,7 +134,9 @@ ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'super-ag
 - 工位上限 = `maxWorkers`（默认 5，可配 1–8）；满时 `ticket_create` 直接抛错，不让主控「先建着等」。
 - 工单分 `ephemeral`（默认，关闭即归档）与 `persistent`（常驻，关闭后留在活跃列表，等人工「释放」归档）；
   常驻上限 = `maxPersistentWorkers`（默认 3，可配 0–8），超出时 `ticket_create` 报错。
-- `failed/blocked/dropped` 且 `attempts < 2` 的工单可 `ticket_retry`：同 brief 重开 Worker，`attempts += 1`，阶段 `retrying`。
+- `failed/blocked/dropped` 且 `attempts < maxAttempts` 的工单可 `ticket_retry`：同 brief 重开 Worker，`attempts += 1`，阶段 `retrying`；
+  `maxAttempts` 默认 3、可配 1–9；重试的 Worker 名字带 `-r<attempt>` 后缀（`worker-t-xxx-r1`），避免与上一轮同名会话撞车。
+- `capability_request`（`waiting` + `stage: capability`）与待批准的破坏性操作（`waiting` + `stage: ops`）同样归 `waiting` 组，不占工位。
 - `ticket_reuse` 不新建 Worker：校验源工单有 `workerSessionId` 且不在运行中，新工单记 `reusedFrom`，把新 brief 投给原会话。
 - 工单状态不跟随 Worker 会话生命周期；会话结束只触发兜底归档，不覆盖人工状态。
 
@@ -170,9 +172,13 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 
 ### 合并与重试
 
-- 同一会话的卡片在 `wakeMergeMs`（默认 3000ms）内合并注入一次，减少主控回合数；
+- 同一会话的卡片在 `wakeMergeMs`（默认 3000ms）内合并注入一次，减少主控回合数；单张卡片额外等 `wakeFastMs`
+  （默认 800ms，可配 0–60000，且不超过 `wakeMergeMs`）就放出，同一会话已有卡片待发时第二张立即合并发出；
+  `wakeFastMs: 0` 恢复旧的「攒满 `wakeMergeMs` 再发」行为；
 - 每张工单每个「状态」只唤醒一次（`wakeStatuses` 去重）；`progress` 不唤醒；
-- 唤醒本身是**持久 effect**：写入 `effects.json` → `drainEffects` 按 `dueAt` 重试，退避 `2s/6s/18s/60s/180s`，5 次失败标记 `dead`；进程重启后自动续跑。
+- 唤醒本身是**持久 effect**：写入 `effects.json` → `drainEffects` 按 `dueAt` 重试，退避 `2s/6s/18s/60s/180s`，5 次失败标记 `dead`；进程重启后自动续跑；
+- 阶段埋点写 `<storeDir>/phases.jsonl`（`dispatched` / `worker_started` / `worker_ready` / `wake_queued` / `wake_delivered`），
+  用来拆解「派单、Worker 执行、等待唤醒」各占多少时间。
 
 ---
 
@@ -185,6 +191,10 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 ├─ effects.json                唤醒/投递副作用队列（原子写）
 ├─ MEMORY.md                   共享记忆（人工可编辑）
 ├─ wake-log.jsonl              每次唤醒尝试（通道、成功/失败、错误）
+├─ phases.jsonl                阶段埋点（dispatched/worker_started/worker_ready/wake_queued/wake_delivered）
+├─ approvals-log.jsonl         审批事件（request/delegated/decided）
+├─ pending-ops.json            待批准的破坏性操作（最近 100 条）
+├─ destructive-allow.json      一次性放行记录（kind+agentId+path，10 分钟过期）
 ├─ client-log.jsonl            浏览器→Host 诊断（apply/注册/board-stats 等）
 ├─ client-graph.json           client 模块 boot graph 快照
 └─ host-rpc.json               Host RPC 注册状态（ok/rpc/http/pid）
@@ -205,7 +215,10 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 - Host 注册全局 `approval/request`（`{ prepend: true }`），用 `request.agent.id` 匹配工单的 `workerSessionId` 或当前 Router；
 - 匹配 → 挂进 `pendingApprovals`（内存 Map），30 分钟超时按 `cancelled` 处理，abort 信号同样取消；
 - 前台每 2s 拉状态，把工具名、工单号、原因渲染成「权限申请」卡片，两个按钮：**允许一次 / 拒绝**；
-- 点按钮 → RPC `approval-answer` → `entry.decide('allowed-once'|'rejected')` → Worker 的审批 Promise 被 resolve。
+- 点按钮 → RPC `approval-answer` → `entry.decide('allowed-once'|'rejected')` → Worker 的审批 Promise 被 resolve；
+- **身份兜底**：`agent.id` 与工单的 `workerSessionId` 对不上时，用 `subagents.namesOf(request.agent).self` 与工单
+  `workerName` 比对，命中即认领——避免 Worker 的申请被误判成外部会话、落到默认审批 UI；
+- 每次 request / delegated / decided 写 `<storeDir>/approvals-log.jsonl`，排查「为什么没弹卡片」时有据可查。
 
 > 注：DSH 的 `approval/request` 是进程内 waterfall，**没有持久化**；重启后未决请求丢失（Worker 会收到 `unavailable`）。
 
@@ -224,6 +237,43 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 - 授权失效的两种情况：① 被撤销；② Router 权限版本变化。二者都会让 `ticket_send` / `ticket_retry` 被拒；
 - 权限变化时**立即**把该工作流下所有未结束工单标 `needsReview`（不等主控下次动），前台显示「确认继续」，人点后 `mandate-refresh` 更新 `policyVersion`；
 - 旧工单（无 Mandate）在撤销/复核时自动补记，保证历史工单也能被治理。
+
+### 9.3 可写目录与能力申请（capability）
+
+DSH 的沙箱提权在 Worker 子会话里是 **fail-closed** 的：`sandbox_permissions` 会被直接拒绝，也不会进 `approval/request`。
+所以「Worker 需要更大权限」必须走权限申请通道，而不是重试提权：
+
+- **前置**：`ticket_create(..., writable_roots: [绝对路径])` 在派单时把已存在目录登记为 Worker 的可写根
+  （`ctx.get('sandboxPolicy').registerWritableRoot(session, root)`，注册函数收集在 `workerRootCleanups`）；
+  目录不存在或不是目录直接报错、不启动 Worker。`ticket_close` 释放，重试时按 `ticket.writableRoots` 重新登记；
+- **运行中**：Worker 调 `capability_request(ticket_id, kind: 'writable_dir' | 'full_access', target?, reason)` →
+  工单 `status: waiting`、`stage: capability`、`pendingCapability` 落库，Worker 本轮结束；
+- **前台**：「能力申请」卡片显示工单 / 类型 / 目标 / 原因，按钮「批准 / 拒绝」→ RPC `capability-answer`；
+  - `writable_dir`：`normalizeRoots` 校验后登记可写根并并入 `ticket.writableRoots`；
+  - `full_access`：对该 Worker 会话 `applyPreset(workerSessionId, 'danger-full-access')`；
+  - 批准后用 Router 身份 `subagents.sendMessage` 发 `[capability_granted] …` 唤醒 Worker，工单回到 `running`
+    （`stage: capability-granted`）；拒绝则 `blocked` / `capability-denied`，Worker 不继续；
+- 可写根只对文件工具（`read` / `write` / `edit`）生效，`pwsh` / `bash` 子进程仍受会话启动时的沙箱根约束。
+
+### 9.4 破坏性操作护栏（v2.1.6）
+
+v1 的缺口是「删除/移动/覆盖已有文件」没有硬拦截，全靠 persona 约束。2.1.6 起在 Host 侧兜底：
+
+- **拦截点一：shell 命令**。`ctx.tools.guard(...)`（effect id `super-agent: destructive guard`）对 `pwsh` / `bash`
+  的 `command` 跑正则 `DESTRUCTIVE_SHELL`（`Remove-Item`、`Clear-Content`、`Move-Item`、`Rename-Item`、`rm`、`rmdir`、
+  `del`、`erase`、`mv`、`rename`、`unlink`、`shred`、`format-volume`、`diskpart`、`reg delete`、`git clean`、
+  `git reset --hard`、`truncate` 等）；命中即登记 `{ kind: 'shell', agentId, ticketId, path: 命令, reason }`
+  并抛出 `DESTRUCTIVE_APPROVAL_REQUIRED`；
+- **拦截点二：自带 `write` 工具**。写**已存在**的文件 → 登记 `{ kind: 'overwrite', path, before, after }` 并拒绝；
+  写新文件直接放行（`createIfAbsent`）。`edit` 不拦。预设里官方 `tool-fs` 的 `applyPatch` / `write` / `edit`
+  已置 `false`，防止绕过；
+- **放行是一次性、按身份算**：`ops-answer` 批准后写 `destructive-allow.json`（`kind + agentId + path`，10 分钟过期，
+  消费一次即失效）；`agentId` 缺失时按 `''` 匹配；
+- **前台**：「破坏性操作待批准」卡片（命令/路径、所属工单、「允许一次 / 拒绝」）→ 批准后 Worker 收到 `[ops_granted]`
+  可重试一次，拒绝收到 `[ops_denied]` 要求说明原因并 `ticket_report(blocked)`；工单分别进 `running / ops-granted`
+  或 `blocked / ops-denied`；
+- **逃生口**：配置 `allowDestructiveOps: true` 跳过拦截（默认 `false`）。
+- **边界**：shell 识别是正则启发式，混淆写法可能绕过；真正的数据安全仍需 DSH 审批策略 + `workspace-write` 预设。
 
 ---
 
@@ -254,12 +304,15 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 - 直接驱动固定 Router 会话：`ctx.get('sessions').retain(routerId, { source:'gateway' })`，读 `eventSource` 快照渲染；
 - 发送 `session.prompt([{type:'text'}, {type:'file', receiptId}], 'queue')`，支持上传附件（`ctx.fileUpload.upload`）；
 - 流式文本、工具行、停止本轮、打开完整对话；
-- 自动跟随最新消息，上翻历史时暂停；右侧「对话记录条」（轮次刻度 + hover 预览 + 点击跳转，对齐常规会话 TurnNavigator 样式）。
+- 自动跟随最新消息，上翻历史时暂停；右侧「对话记录条」（轮次刻度 + hover 预览 + 点击跳转，对齐常规会话 TurnNavigator 样式）；
+- 会话打开失败时显示错误条 + 「重试 / 新建工作流」按钮（最多自动重试 2 次，退避 1.2s / 2.4s，前端状态 `chatRetry`）。
 
 ### 右：任务面板
 
 - Router 卡片：工作流切换/新建/双击改名/×删除、权限下拉、运行态、槽位占用（used/limit）、状态计数、Worker 推理强度下拉（default/low/medium/high/max，存进 state 并随新建 Worker 生效）；
 - 权限申请卡片（允许一次 / 拒绝）；
+- 能力申请卡片（工单 / 类型 writable_dir·full_access / 目标目录 / 原因，批准 / 拒绝 → `capability-answer`）；
+- 破坏性操作待批准卡片（命令或路径、所属工单，允许一次 / 拒绝 → `ops-answer`）；
 - 工单树：状态点（蓝执行/黄等待/红失败/绿完成）、阶段、摘要、展开看汇报与 Worker 会话入口、重试（↻）、删除（×）、本 Worker 权限、授权行（有效/待复核/已撤销）、模式徽标（临时/常驻）、常驻工单的「释放」按钮、展开体的「派新任务」内联表单；
 - 筛选栏：进行中 / 已归档（一次性工单关闭后自动归档，默认列表只显示进行中）；
 - 共享记忆卡片（可折叠、可滚动、逐条删除）；
@@ -274,29 +327,33 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 
 | 工具 | 用途 |
 | --- | --- |
-| `ticket_create(title, brief, cwd?, mode?)` | 建单 + 启动 Worker（并发满 / 常驻满则报错）；`mode` 为 `ephemeral`(默认)/`persistent` |
+| `ticket_create(title, brief, cwd?, mode?, writable_roots?)` | 建单 + 启动 Worker（并发满 / 常驻满则报错）；`mode` 为 `ephemeral`(默认)/`persistent`；`writable_roots` 追加已存在的可写目录（不存在则报错） |
 | `ticket_send(ticket_id, message)` | 给 Worker 追加消息 / 恢复已结束工单（受 Mandate 约束） |
 | `ticket_list(status?, limit?)` | 看板（绑定工作流） |
 | `ticket_get(ticket_id)` | 工单详情 + 最近 8 条汇报 |
 | `ticket_close(ticket_id, status, summary?)` | 关闭工单（done/failed/dropped）；一次性工单自动归档 |
-| `ticket_retry(ticket_id)` | 重开失败工单（≤2 次） |
+| `ticket_retry(ticket_id)` | 重开失败工单（上限 `maxAttempts`，默认 3） |
 | `ticket_reuse(ticket_id, title, brief)` | 把新任务派给已有 Worker 会话：沿用上下文，不新建 Worker；被打开销的工单记 `reusedFrom` |
 | `deliver_file(path, caption?)` | 把文件投递到前台交付区 |
 | `memory_read()` / `memory_save(section, text)` | 共享记忆读写 |
+| `write(file_path, content)` / `edit(...)` | Host 自带文件工具：新建文件免审批，覆盖已有文件登记待批准 |
 
-Worker 预设只有 `ticket_report(ticket_id, status, summary, stage?)`。
+Worker 预设只有 `ticket_report(ticket_id, status, summary, stage?)` 与 `capability_request(ticket_id, kind, target?, reason?)`
+（`write` / `edit` 同样注册）。
 
 ### RPC（前台 ↔ Host，`/api/dsh-poor-agent/state`）
 
 | method | 作用 |
 | --- | --- |
-| `state` | 全量快照（工单/工作流/交付/记忆/权限申请/槽位） |
+| `state` | 全量快照（工单/工作流/交付/记忆/权限申请/能力申请/待批准操作/槽位） |
 | `bind` | 绑定当前 Router 会话（可带 title） |
 | `rename-workflow` / `workflow-delete` | 工作流改名 / 删除（含运行中拦截） |
 | `ticket-delete` / `ticket-retry` | 工单删除（运行中拦截）/ 重试 |
 | `worker-release` | 归档常驻工单（附 `ticketId`；仍在运行时尽力中断） |
 | `set-worker-options` | 设置新建 Worker 的推理强度（`reasoningEffort`: low/medium/high/max，空值=默认） |
 | `approval-answer` | 允许一次 / 拒绝 |
+| `capability-answer` | 批准 / 拒绝 Worker 的 `capability_request`（`{ ticketId, decision }`） |
+| `ops-answer` | 破坏性操作批准 / 拒绝（`{ opId, decision }`） |
 | `set-preset` | 改 Router/Worker 权限（Router 改动会触发待复核） |
 | `mandate-revoke` / `mandate-refresh` | 撤销授权 / 确认继续 |
 | `delivery-delete` / `delivery-workflow-delete` | 删交付记录 |
@@ -328,10 +385,12 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
   config:
     id: super-agent-router
     plugins: [ { id: super-agent, name: 'dsh-poor-agent',
-                 config: { role: router, maxWorkers: 5, wakeMergeMs: 3000 } } ]
+                 config: { role: router, maxWorkers: 5, wakeMergeMs: 3000, wakeFastMs: 800 } } ]
 ```
 
-可配项：`role`、`maxWorkers`(1–8)、`maxPersistentWorkers`(0–8)、`workerAgentOptions`、`workerPreset`、`storeDir`、`wakeMergeMs`(50–60000)。
+可配项：`role`、`maxWorkers`(1–8)、`maxPersistentWorkers`(0–8)、`maxAttempts`(1–9，默认 3)、`workerAgentOptions`、
+`workerPreset`、`storeDir`、`wakeMergeMs`(50–60000)、`wakeFastMs`(0–60000，默认 800，且不超过 `wakeMergeMs`)、
+`allowDestructiveOps`(默认 `false`)。
 
 ---
 
@@ -341,6 +400,8 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
 - **Worker 无更深委派**（`maxDepth: 1`）：Worker 不能再开子 Agent，避免失控。
 - **审批不持久**：重启后未决请求变 `unavailable`，Worker 会按挂起策略处理。
 - **Mandate 不是沙箱**：它约束「主控还能不能让 Worker 继续」，不限制 Worker 已经拿到的文件/命令权限；真正的权限边界仍是 DSH 的沙箱 + 权限预设。
+- **Worker 无法自行提权**：`sandbox_permissions` 在子会话里 fail-closed，必须由人经 `capability_request` 授权；`full_access` 会直接改会话权限预设，属高影响操作，仅限可信工单。
+- **破坏性护栏是正则启发式**：混淆写法（变量拼接、编码后执行）可能绕过；它只挡「显式的破坏性动词」，不替代 DSH 审批策略与人工复核。
 - **单机单进程**：没有多实例协调；同一 storeDir 被两个 DSH 同时写不在支持范围。
 - **前台轮询**：面板 2s 轮询 + 聊天 0.7s 跟事件；主控本身不轮询。
 - **实验结论的边界**：小任务上 Poor Agent 更慢（固定开销），长任务才可能反超；详见第 15 节。
@@ -349,7 +410,7 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
 
 ## 15. 工程验证
 
-离线测试（`test/`，无需 DSH 运行时）：`validate.cjs`、`smoke.mjs`（16 项）、`host.mjs`、`client.mjs`、`wake.mjs`、`state.mjs`、`effects.mjs`、`store.mjs`、`mandate.mjs`、`markdown.mjs`，全部通过。
+离线测试（`test/`，无需 DSH 运行时）：`validate.cjs`、`smoke.mjs`（22 项）、`host.mjs`、`client.mjs`、`wake.mjs`、`state.mjs`、`effects.mjs`、`store.mjs`、`mandate.mjs`、`markdown.mjs`，10 个文件 72 条断言，全部通过。
 
 headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 
@@ -370,6 +431,8 @@ headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 - [x] M2 状态机与工位
 - [x] M3 SQLite/JSONL 持久化 + effects 队列
 - [x] M4 Mandate 授权凭证
+- [x] 可写目录 + 能力申请通道（v2.1.3）
+- [x] 破坏性操作硬护栏（v2.1.6）
 - [ ] 多实例/多机（store 层锁与服务化）
 - [ ] Mandate 显式授权 UI（basis/scope 编辑）
 - [ ] Worker 侧结构化产物（diff/artifact 归档）
@@ -382,6 +445,6 @@ headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 - **许可证**：MIT。仓库根有 `LICENSE`，`package.json` 已声明 `license: "MIT"`，版权行 `Copyright (c) 2026 RedPig-yj`。
 - **仓库结构**：本仓库根即插件根。npm 包只带 `index.js`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`README.md`、`README.zh-CN.md`、`docs/ARCHITECTURE.md`（见 `package.json` 的 `files`）；`test/`、`docs/PLAN-v2.md` 与发布记录留在仓库，但不进 npm 包。
 - **命名**：对外名 Poor Agent，npm 包名 `dsh-poor-agent`；`dsh.bundle.patch` 与 `dsh.client` 声明保持不变。存储目录仍为 `~/.dsh/super-agent`，这是已安装用户的兼容约定，不随改名迁移。
-- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.1.1`。
+- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.1.6`。
 - **贡献**：先跑 `npm test` 全绿；改 Host 逻辑需补对应 harness 测试（`test/host.mjs` 的 fake ctx 模式可直接复用）。
 - **敏感信息**：仓库内不要带 `.credentials.yaml`、`~/.dsh` 数据、实验过程日志（`.dsh-restore`、`runs/`、`client-log.jsonl`）。

@@ -30,7 +30,7 @@ Poor Agent separates orchestration from execution:
 | Router context | Soaked in execution noise | Requirements, ticket summaries, verdicts only |
 | During a long task | Session is blocked | Dispatches, replies immediately, stays available |
 | Multiple tasks | Queued | Up to 5 Workers in parallel by default |
-| Failure handling | Retry in the same context | Retry the ticket alone, at most twice |
+| Failure handling | Retry in the same context | Retry the ticket alone (capped by `maxAttempts`, default 3) |
 | Traceability | One long chat log | Per-ticket status, stage, report history, mandate |
 | Deliverables | Scattered in chat | Ticket summary + `deliver_file` records |
 
@@ -53,7 +53,13 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 - **Durable state** — tickets live in SQLite (`state.db`) with a `tickets.json` export; they survive a DSH restart.
 - **Slot accounting** — only running tickets occupy a concurrency slot; waiting, blocked, and ready tickets release it
   immediately, so "waiting for a human" never blocks new dispatches.
-- **Retry with a budget** — `ticket_retry` restarts a Worker from the original brief, at most twice per ticket.
+- **Retry with a budget** — `ticket_retry` restarts a Worker from the original brief, capped by `maxAttempts`
+  (default 3); retried Workers get an `-r<n>` name so they never collide with the previous session.
+- **Writable directories and capability requests** — pass `writable_roots` at dispatch time to add existing directories
+  outside the workspace; a Worker that needs more access mid-task asks with `capability_request` and waits for a human.
+  Escalation (`sandbox_permissions`) is fail-closed in Worker sub-sessions, so retrying it never works.
+- **Destructive-operation guard** — delete/move/clear shell commands, and a `write` that overwrites an existing file, are
+  blocked by default and queued behind a one-shot "Allow once" card in the workbench.
 - **Reusable and resident Workers** — `ticket_reuse` hands a new task to an existing Worker session (it keeps its
   context, no new Worker is spawned); `mode: persistent` keeps a Worker on the board after its ticket closes, with a
   release action and a `maxPersistentWorkers` cap.
@@ -193,22 +199,24 @@ Router session:
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `ticket_create` | `title`, `brief`, `cwd?`, `mode?` | Create a ticket and spawn its Worker; the Worker sees only the brief. `mode` is `ephemeral` (default) or `persistent` |
+| `ticket_create` | `title`, `brief`, `cwd?`, `mode?`, `writable_roots?` | Create a ticket and spawn its Worker; the Worker sees only the brief. `mode` is `ephemeral` (default) or `persistent`. `writable_roots` adds already-existing directories outside the workspace (missing paths fail fast) |
 | `ticket_send` | `ticket_id`, `message` | Send a follow-up; an ended Worker is cold-resumed |
 | `ticket_list` | `status?`, `limit?` | The board: status, stage, Worker, last update |
 | `ticket_get` | `ticket_id` | Full ticket: brief, summary, last 8 reports |
-| `ticket_close` | `ticket_id`, `status?`, `summary?`, `stop_worker?` | Archive with `done`/`failed`/`dropped`; one-shot tickets are auto-archived |
-| `ticket_retry` | `ticket_id` | Restart from the original brief; at most 2 attempts |
+| `ticket_close` | `ticket_id`, `status?`, `summary?`, `stop_worker?` | Archive with `done`/`failed`/`dropped`; one-shot tickets are auto-archived and writable roots are released |
+| `ticket_retry` | `ticket_id` | Restart from the original brief; capped by `maxAttempts` (default 3); retried Workers get an `-r<n>` name |
 | `ticket_reuse` | `ticket_id`, `title`, `brief` | Give a new task to an existing Worker session: same context, no new Worker, new mandate and brief |
 | `deliver_file` | `path`, `caption?` | Deliver a local file to the workbench, ≤ 512 MB per file |
 | `memory_read` | — | Read shared memory |
 | `memory_save` | `section`, `text` | Add one entry: four fixed sections, one line ≤ 200 chars, max 40 entries |
+| `write` / `edit` | `file_path`, `content`, … | Host-owned file tools: creating a file needs no approval; overwriting an existing file is blocked and queued for approval |
 
 Worker session:
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
-| `ticket_report` | `ticket_id`, `status`, `summary`, `stage?` | Report status and results; the Worker's only way to affect the board |
+| `ticket_report` | `ticket_id`, `status`, `summary`, `stage?` | Report status and results; the Worker's only way to affect the board (keep `summary` to 2 sentences) |
+| `capability_request` | `ticket_id`, `kind`, `target?`, `reason` | Ask for more access: `writable_dir` (adds a writable directory, needs `target`) or `full_access` (raises the Worker to `danger-full-access`). The turn ends until a human answers |
 
 ## Worker lifecycle, reuse, and reasoning effort
 
@@ -224,6 +232,41 @@ Worker session:
 - **Reasoning display** — the **Reasoning** button in the panel header shows or hides Poor Agent's collapsible reasoning
   blocks (off by default; the preference lives in localStorage).
 
+## Writable directories and capability requests
+
+A Worker can write only inside its own cwd by default. Two ways to reach further:
+
+- **At dispatch time** — `ticket_create(title="export", brief="write D:\\exports\\report.csv", writable_roots=["D:\\exports"])`.
+  Each path must exist and be a directory, otherwise `ticket_create` fails before a Worker starts; the root is released on
+  `ticket_close` and re-registered on retry. Pass the narrowest directory — never a whole drive or the home folder.
+- **Mid-task** — the Worker calls `capability_request(ticket_id, kind="writable_dir", target="D:\\exports", reason="…")`
+  or `kind="full_access"`. Its turn ends and the workbench shows a capability card; **Approve** registers the writable root
+  (or raises that Worker session to `danger-full-access`) and sends "granted, continue" back to the Worker; **Deny** moves
+  the ticket to `blocked / capability-denied`.
+
+Writable roots only cover file tools (`read` / `write` / `edit`). `pwsh` / `bash` subprocesses stay bound by the sandbox
+roots the session started with — for shell writes outside the workspace, run the command in the top-level session (it goes
+through the approval UI) or use a platform temp directory.
+
+> Why not just escalate: `sandbox_permissions` is fail-closed inside a Worker sub-session — retrying with
+> `danger-full-access` only returns a fixed refusal and never reaches the approval bridge. Use `capability_request`.
+
+## Destructive-operation guard (v2.1.6)
+
+Deleting, moving, clearing, or overwriting existing files no longer relies on prompt discipline alone:
+
+- **Shell commands** — `pwsh` / `bash` matching `Remove-Item`, `Clear-Content`, `Move-Item`, `Rename-Item`, `rm`, `del`,
+  `mv`, `rmdir`, `unlink`, `truncate`, `git clean`, `git reset --hard`, `reg delete` and friends are refused; the workbench
+  shows a **destructive operation pending approval** card (command, ticket, Allow once / Deny).
+- **File tools** — the Host-owned `write` refuses to overwrite an existing file (creating one is unaffected); the official
+  `tool-fs` `applyPatch` / `write` / `edit` are switched off in the preset so nothing slips past it.
+- **One-shot approval** — Allow once applies to the same command/path for that agent only, expires after 10 minutes, and is
+  consumed on first use. The ticket returns to `running` and the Worker receives `[ops_granted]` and may retry once;
+  Deny moves it to `blocked / ops-denied`.
+- The command detection is a regex heuristic (obfuscated forms can slip through); keep `workspace-write` and DSH approval
+  policies for real data safety.
+- Controlled environments can set `allowDestructiveOps: true` to skip the guard (default `false`).
+
 ## Configuration
 
 The `config` block on the bundle row (defaults are usually fine):
@@ -235,6 +278,9 @@ The `config` block on the bundle row (defaults are usually fine):
 | `workerPreset` | string | `super-agent-worker` | Preset id used for new Workers |
 | `storeDir` | string | `~/.dsh/super-agent` | Where tickets, memory, and logs live (`$DSH_HOME` wins when set) |
 | `wakeMergeMs` | integer 50–60000 | `3000` | Wake-card merge window; cards raised inside it are injected as one message |
+| `wakeFastMs` | integer 0–60000 | `800` | How long a single card waits at most before injection (never above `wakeMergeMs`); `0` restores plain window batching |
+| `maxAttempts` | integer 1–9 | `3` | Per-ticket cap on `ticket_retry` |
+| `allowDestructiveOps` | boolean | `false` | Skip the destructive-operation guard (controlled environments only) |
 | `maxPersistentWorkers` | integer 0–8 | `3` | Cap on resident (`persistent`) tickets that are not archived; `ticket_create` fails fast when exceeded |
 | `workerAgentOptions` | object | — | Default start options for new Workers: `provider`, `model`, `reasoningEffort` (`low`/`medium`/`high`/`max`). Unknown keys are ignored; the workbench dropdown overrides `reasoningEffort` |
 
@@ -265,6 +311,10 @@ Everything under `storeDir` (default `~/.dsh/super-agent`):
 | `effects.json` | Durable side-effect queue (wake injection); retries back off 2s/6s/18s/60s/180s, then marks the item `dead` |
 | `MEMORY.md` | Shared memory: four fixed sections, max 40 entries / 16 KB |
 | `wake-log.jsonl` | One line per wake attempt with `ok` / `channel` / `error` |
+| `phases.jsonl` | Stage timings: `dispatched` / `worker_started` / `worker_ready` / `wake_queued` / `wake_delivered` |
+| `approvals-log.jsonl` | Approval events: `request` / `delegated` / `decided` |
+| `pending-ops.json` | Destructive operations waiting for approval (latest 100) |
+| `destructive-allow.json` | One-shot allow entries (command/path + agent, 10-minute expiry) |
 | `host-rpc.json` | Host state endpoint registration; `ok: true` means the workbench has data |
 | `client-log.jsonl`, `client-graph.json` | Client registration and diagnostics |
 
@@ -278,6 +328,11 @@ Open **"Poor Agent"** in the sidebar:
   and a link into the Worker session itself.
 - **Approvals** — tool permission requests from the Router or a Worker appear as cards; allow once or deny.
   Per-ticket permission (`read-only` / `workspace-write` / `danger-full-access`) can also be changed there.
+- **Capability requests** — a Worker's `capability_request` shows as a card (ticket, kind, target directory, reason);
+  approving it grants the access immediately and wakes the Worker.
+- **Destructive operations** — pending deletes, moves, and overwrites are listed with Allow once / Deny.
+- **Chat retry** — if the pinned Router session fails to open, the chat shows an error bar with Retry / New workflow instead
+  of requiring a page refresh.
 - **Deliveries** — files sent with `deliver_file` are listed chronologically with preview/play/download.
 - **Workflows** — separate Router sessions per topic; chat and tickets follow the selected workflow.
 - **Shared memory** — view and delete entries at the bottom of the board.
@@ -311,6 +366,10 @@ On first open, if no session is bound yet, the workbench creates and binds a Rou
 - **Single machine, single process.** No multi-instance coordination; a shared `storeDir` across machines is unsupported.
 - **A mandate is not a sandbox.** It governs whether the Router may push a ticket further, not what a Worker can touch.
   The real boundary is DSH's sandbox and permission presets.
+- **Workers cannot escalate on their own.** `sandbox_permissions` is fail-closed in a sub-session; a human grants access
+  through `capability_request`. `full_access` raises the session permission preset outright, so reserve it for trusted tickets.
+- **The destructive guard is heuristic.** It blocks explicit delete/move/overwrite verbs; obfuscated forms can slip through,
+  so it does not replace human review or DSH approval policies.
 - **Approvals are not durable.** Pending requests lapse after a restart; the Worker follows its suspended policy.
 - **Auto-archive relies on `subagent/end`.** If the event is missing or the Worker never reports, close the ticket manually.
 - **The workbench polls** (2s panel, 0.7s chat). The Router itself never polls.
@@ -329,7 +388,7 @@ Exceeding the limit makes `ticket_create` fail with an explicit message.
 
 **3. What happens when a ticket fails?**
 The Router gets a card. For recoverable failures (flaky environment, timeout, a missing step) use `ticket_retry`,
-which restarts the Worker from the original brief — at most twice per ticket; beyond that, open a new ticket.
+which restarts the Worker from the original brief — capped by `maxAttempts` (default 3); beyond that, open a new ticket.
 Never retry to bypass a decision the user already rejected. If a Worker forgets to report, `subagent/end` archives
 the ticket anyway.
 

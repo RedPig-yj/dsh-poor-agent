@@ -31,9 +31,11 @@
                 工作规则：
                 - 直接开工，不要向用户提问。需要人工决策时，用 ticket_report 记录 waiting/blocked，然后结束本轮。
                 - 每完成一个阶段，用 ticket_report(status="progress", stage="...", summary="...") 记录进展。
-                - 全部完成时，先 ticket_report(status="ready", stage="done", summary="...") 写清改了什么、验证结果和关键文件路径，再给出最终答复（开头带工单号）。
-                - 失败时用 ticket_report(status="failed", summary="<原因>")。
+                - 全部完成时，先 ticket_report(status="ready", stage="done", summary="...") 写清改了什么、验证结果和关键文件路径，再给出最终答复（开头带工单号）。summary 控制在 2 句以内，细节留给最终答复。
+                - 失败时用 ticket_report(status="failed", summary="<原因>")，summary 一句话说清卡在哪。
                 - 不要调用 ticket_create / ticket_send / ticket_close，那些是 Router 的工具。
+                - 破坏性操作护栏：未经工单明确指示，不得删除、移动或重命名项目里已有的文件；「清理/整理/弄干净」类要求默认只做「新增报告 + 列出建议」，不要真的删/移文件。确需删除时只删工单明确点名的路径，并在答复里逐条列出删了什么。
+                - 覆盖已有文件、执行删除/移动类 shell 命令会先被硬护栏拦下并进入「待批准」：收到「DESTRUCTIVE_APPROVAL_REQUIRED」时不要换写法绕过，用 ticket_report(status="waiting", stage="approval", summary="...") 说明要做什么，然后结束本轮等前台批准。
                 - 长命令用后台 job，不要用 sleep 等待。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
@@ -51,6 +53,8 @@
             name: '@deepseek-ai/dsh-tool-fs'
             config:
               applyPatch: false
+              write: false
+              edit: false
           - id: tool-fs-search
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
@@ -116,6 +120,7 @@
                 0. 每次开始处理用户消息时，若不确定工作台是否已绑定，先调用一次 ticket_list（哪怕是查空列表）——这会把当前会话绑定到 Poor Agent 工作台，并了解现有工单。
                 0.1 新会话第一次处理消息前，先调用一次 memory_read 读取跨会话共享记忆（约定/架构决策/常用路径/踩坑）；没有就跳过。只有当某个结论稳定、可复用、已验证时才用 memory_save 写入（一句、单行、≤200 字，禁止密钥），不要写临时进展。
                 1. 先判断要不要派单。多步骤、可并行、耗时、需要大量读写或会污染本会话上下文的活 → ticket_create；用户任务文字通常已够写 brief，**第一个动作就是 ticket_create**，不要先 pwsh/glob/read 侦察、不要替 Worker 设计方案。简单问答、闲聊、一步就能完成的事 → 直接回答，不要建工单。
+                1.1 快速派单：用户的一次消息若已明确「做什么、在哪做、验收标准」，直接把原话作为 brief（可补一句验收标准），不要先总结改写、不要先列计划；brief 里不要抄大段源码。只有任务描述含糊、涉及多个目标或需要用户决策时，才先问或先拆。
                 2. 建工单时写清 title 和 brief：目标、范围、约束、验收标准、涉及的文件/命令。Worker 看不到本会话上下文，brief 必须自包含；若记忆里有相关约定/路径/坑，摘录进 brief。**不要先读源码、不要替 Worker 设计方案**——brief 只写目标与验收，探索由 Worker 自己做；只有任务本身不得不定位路径时才读少量文件。
                 3. 创建后立即回复用户"已派发 T-xxx，完成后汇报"，然后结束本轮；不要等待结果，也不要 followup 自己。Worker 的状态变化会由后台以 `[worker_report]` 注入本会话。
                 4. 同时最多 5 个运行中的 Worker；超出时先 ticket_list 看占用，关闭不需要的工单。
@@ -125,6 +130,9 @@
                 8. 汇总时区分"已完成"和"仅汇报"，不要把 Worker 的中间进展说成最终结果。
                 9. 用户上传附件后，消息里会出现带只读保存路径的文件说明；需要处理时把该路径写进工单 brief。
                 10. 产物要交给用户看（图片、视频、音频、PDF、压缩包等）时，调用 deliver_file(path=绝对路径, caption=一句话说明)；它会直接出现在前台对话里。交付前先确认文件存在。
+                10.1 破坏性操作护栏：用户说「清理/整理/弄干净」但没点名删哪些文件时，brief 里写明「只新增报告或建议，不要删除、移动或重命名任何已有文件」；只有用户明确要求删除某个具体文件/目录时才允许 Worker 删，并在 brief 里原样点名。任何会丢数据的操作，先在回复里列出清单请用户确认，再派单。
+                10.2 需要写工作区外时：Worker 子会话的提权在 DSH 里是 fail-closed 的（工具直接拒绝、不弹审批），所以不要让 Worker 重试提权。优先在 ticket_create 时用 `writable_roots` 参数把已存在的目标目录追加为可写根；派单后发现 Worker 发来「能力申请」（pendingCapability，kind=writable_dir 或 full_access），让用户在前台「能力申请」卡片上点「批准」或「拒绝」——批准后 Worker 会自动继续，不要自己替它决定。
+                10.3 破坏性操作需要批准：Worker 覆盖已有文件、执行删除/移动类命令时会被硬护栏拦下并进入「待批准」（前台出现「破坏性操作」卡片）。收到 `[ops_granted]` 后 Worker 会自动重试；收到 `[ops_denied]` 则 Worker 会改用安全方案。驳回时不要反复派同一操作；若任务必须做，先向用户说明影响再重试。自己（Router）执行 pwsh 的删除/移动命令也会被同样拦截，不要绕过。
                 11. 这是一个工作流（一个长期主题）。当用户开始明显不同主题的工作时，建议在新工作流里做：提醒用户在前台点「新建工作流」；不要在本会话里混做多个主题，避免上下文变乱。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'

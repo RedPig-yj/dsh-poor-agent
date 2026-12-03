@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
         'chat.drop': '松开以添加文件',
         'chat.fileOnly': '仅附件',
         'chat.staged': '待发送',
+        'chat.retry': '重试',
+        'chat.recreate': '新建工作流',
         'files.title': 'Poor Agent 交付的文件',
         'files.capsule': '交付文件',
         'files.close': '收起',
@@ -100,6 +102,16 @@ window.__ModuleLoader__.load({
         'approvals.reject': '拒绝',
         'approvals.reason': '原因',
         'approvals.scope.router': 'Router',
+        'capability.title': '能力申请',
+        'capability.grant': '批准',
+        'capability.deny': '拒绝',
+        'capability.writableDir': '可写目录',
+        'capability.fullAccess': '完全访问',
+        'ops.title': '破坏性操作待批准',
+        'ops.allow': '允许一次',
+        'ops.deny': '拒绝',
+        'ops.kindShell': '删除/移动命令',
+        'ops.kindOverwrite': '覆盖已有文件',
         'preset.router': 'Router 权限',
         'preset.worker': '本 Worker 权限',
         'error.action': '操作失败',
@@ -195,6 +207,7 @@ window.__ModuleLoader__.load({
         'chat.drop': 'Drop to attach files',
         'chat.fileOnly': 'Files only',
         'chat.staged': 'Pending',
+        'chat.recreate': 'New workflow',
         'files.title': 'Files delivered by Poor Agent',
         'files.capsule': 'Files',
         'files.close': 'Close',
@@ -259,6 +272,16 @@ window.__ModuleLoader__.load({
         'approvals.reject': 'Reject',
         'approvals.reason': 'Reason',
         'approvals.scope.router': 'Router',
+        'capability.title': 'Capability requests',
+        'capability.grant': 'Grant',
+        'capability.deny': 'Deny',
+        'capability.writableDir': 'Writable folder',
+        'capability.fullAccess': 'Full access',
+        'ops.title': 'Destructive operation awaiting approval',
+        'ops.allow': 'Allow once',
+        'ops.deny': 'Deny',
+        'ops.kindShell': 'Delete/move command',
+        'ops.kindOverwrite': 'Overwrite existing file',
         'preset.router': 'Router permissions',
         'preset.worker': 'This worker',
         'error.action': 'Action failed',
@@ -588,6 +611,8 @@ window.__ModuleLoader__.load({
       .sa-tool b { font-weight:600; color:var(--dsw-alias-label-primary,#374151); }
       .sa-compose { border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08)); padding:12px 16px 14px; display:flex; flex-direction:column; gap:8px; }
       .sa-chat-drop { outline:2px dashed var(--dsw-alias-brand-primary,#2563eb); outline-offset:-8px; border-radius:12px; }
+      .sa-chat-error { display:flex; align-items:center; gap:6px; padding:6px 10px; font-size:11px; color:var(--dsw-alias-state-warning,#b45309); background:var(--dsw-alias-state-warning-bg,#fffbeb); border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08)); }
+      .sa-chat-error .sa-hint { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:inherit; }
       .sa-drop { position:absolute; left:10px; right:10px; top:10px; bottom:10px; display:flex; align-items:center; justify-content:center; border:2px dashed var(--dsw-alias-brand-primary,#2563eb); border-radius:12px; background:var(--dsw-alias-brand-primary-weak,rgba(37,99,235,.08)); color:var(--dsw-alias-label-primary,#111827); font-size:13px; pointer-events:none; z-index:5; }
       .sa-staged { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:2px 0; }
       .sa-staged .sa-chip { display:inline-flex; align-items:center; gap:4px; max-width:300px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
@@ -1866,6 +1891,8 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [routerId, setRouterId] = useState(null)
       const [ready, setReady] = useState(false)
+      const [chatError, setChatError] = useState('')
+      const [chatRetry, setChatRetry] = useState(0)
       const [draft, setDraft] = useState('')
       const [sending, setSending] = useState(false)
       const [tick, setTick] = useState(0)
@@ -1889,6 +1916,7 @@ window.__ModuleLoader__.load({
       const referenceRef = useRef(null)
       const aliveRef = useRef(true)
       const currentIdRef = useRef(null)
+      const chatAttemptsRef = useRef(0)
 
       useEffect(() => () => { aliveRef.current = false }, [])
 
@@ -1946,19 +1974,36 @@ window.__ModuleLoader__.load({
           setError('sessions 服务不可用')
           return undefined
         }
+        const noteFailure = (message) => {
+          if (!aliveRef.current) return
+          setReady(false)
+          setChatError(message)
+          if (chatAttemptsRef.current < 2) {
+            chatAttemptsRef.current += 1
+            const delay = 1200 * chatAttemptsRef.current
+            window.setTimeout(() => {
+              if (aliveRef.current) setChatRetry((value) => value + 1)
+            }, delay)
+          }
+        }
         let reference = null
         let disposed = false
         try {
           reference = sessions.retain(routerId, { source: 'gateway' })
           referenceRef.current = reference
         } catch (cause) {
-          setError(`打开前台会话失败: ${String(cause?.message ?? cause)}`)
+          noteFailure(`打开前台会话失败: ${String(cause?.message ?? cause)}`)
           return undefined
         }
         reference.ready.then(() => {
-          if (!disposed && aliveRef.current) { setReady(true); setTick((value) => value + 1) }
+          if (!disposed && aliveRef.current) {
+            chatAttemptsRef.current = 0
+            setChatError('')
+            setReady(true)
+            setTick((value) => value + 1)
+          }
         }).catch((cause) => {
-          if (!disposed && aliveRef.current) setError(`前台会话加载失败: ${String(cause?.message ?? cause)}`)
+          if (!disposed) noteFailure(`前台会话加载失败: ${String(cause?.message ?? cause)}`)
         })
         let lastRevision = -1
         let lastRunning = null
@@ -1981,7 +2026,9 @@ window.__ModuleLoader__.load({
           if (referenceRef.current === reference) referenceRef.current = null
           try { reference.release() } catch { /* ignore */ }
         }
-      }, [routerId])
+      }, [routerId, chatRetry])
+
+      useEffect(() => { chatAttemptsRef.current = 0 }, [routerId])
 
       const rows = useMemo(() => {
         const reference = referenceRef.current
@@ -2070,6 +2117,10 @@ window.__ModuleLoader__.load({
       }, {})
       const approvals = Array.isArray(snapshot?.pendingApprovals) ? snapshot.pendingApprovals : []
       const presets = Array.isArray(snapshot?.presets) ? snapshot.presets : []
+      const capabilities = Array.isArray(snapshot?.tickets)
+        ? snapshot.tickets.filter((ticket) => ticket && ticket.pendingCapability)
+        : []
+      const pendingOps = Array.isArray(snapshot?.pendingOps) ? snapshot.pendingOps : []
 
       const act = async (method, payload = {}) => {
         try {
@@ -2302,6 +2353,22 @@ window.__ModuleLoader__.load({
         },
       },
         dragOver ? h('div', { className: 'sa-drop' }, t('chat.drop')) : null,
+        chatError
+          ? h('div', { className: 'sa-chat-error' },
+            h('span', { className: 'sa-hint' }, chatError),
+            h('button', {
+              className: 'sa-btn-mini',
+              onClick: () => {
+                chatAttemptsRef.current = 0
+                setChatError('')
+                setChatRetry((value) => value + 1)
+              },
+            }, t('chat.retry')),
+            h('button', {
+              className: 'sa-btn-mini',
+              onClick: () => { setChatError(''); void newWorkflow() },
+            }, t('chat.recreate')))
+          : null,
         h('div', {
           className: 'sa-scroll',
           ref: chatScrollRef,
@@ -2550,6 +2617,42 @@ window.__ModuleLoader__.load({
                 h('button', { className: 'sa-btn', onClick: () => void act('approval-answer', { requestId: approval.id, decision: 'reject' }) }, t('approvals.reject'))))))
           : null,
         error ? h('div', { className: 'sa-error' }, error) : null,
+        capabilities.length
+          ? h('div', { className: 'sa-card' },
+            h('div', { className: 'sa-approval-head', style: { marginBottom: '2px' } },
+              h('span', { className: 'sa-card-title', style: { marginBottom: 0 } }, `${t('capability.title')} (${capabilities.length})`)),
+            capabilities.map((ticket) => {
+              const request = ticket.pendingCapability
+              const kindLabel = request.kind === 'writable_dir' ? t('capability.writableDir') : t('capability.fullAccess')
+              return h('div', { className: 'sa-approval', key: ticket.id },
+                h('div', { className: 'sa-approval-head' },
+                  h('span', { className: 'sa-dot', style: { background: 'var(--dsw-alias-state-warning,#d97706)' } }),
+                  h('span', { className: 'sa-approval-title' }, kindLabel),
+                  h('span', { className: 'sa-badge' }, ticket.id)),
+                h('div', { className: 'sa-hint', style: { margin: '2px 0 4px' } },
+                  `${ticket.title}${request.target ? ' · ' + request.target : ''}${request.reason ? ' · ' + request.reason : ''}`),
+                h('div', { className: 'sa-approval-head' },
+                  h('span', { className: 'sa-spacer' }),
+                  h('button', { className: 'sa-btn primary', onClick: () => void act('capability-answer', { ticketId: ticket.id, decision: 'grant' }) }, t('capability.grant')),
+                  h('button', { className: 'sa-btn', onClick: () => void act('capability-answer', { ticketId: ticket.id, decision: 'deny' }) }, t('capability.deny'))))
+            }))
+          : null,
+        pendingOps.length
+          ? h('div', { className: 'sa-card' },
+            h('div', { className: 'sa-approval-head', style: { marginBottom: '2px' } },
+              h('span', { className: 'sa-card-title', style: { marginBottom: 0 } }, `${t('ops.title')} (${pendingOps.length})`)),
+            pendingOps.map((op) => h('div', { className: 'sa-approval', key: op.id },
+              h('div', { className: 'sa-approval-head' },
+                h('span', { className: 'sa-dot', style: { background: 'var(--dsw-alias-state-danger,#dc2626)' } }),
+                h('span', { className: 'sa-approval-title' }, op.kind === 'shell' ? t('ops.kindShell') : t('ops.kindOverwrite')),
+                h('span', { className: 'sa-badge' }, op.ticketId || t('approvals.scope.router'))),
+              h('div', { className: 'sa-hint', style: { margin: '2px 0 4px', wordBreak: 'break-all' } }, String(op.detail || '').replace(/\s+/g, ' ').slice(0, 260)),
+              op.path ? h('div', { className: 'sa-hint', style: { margin: '0 0 4px', wordBreak: 'break-all' } }, op.path) : null,
+              h('div', { className: 'sa-approval-head' },
+                h('span', { className: 'sa-spacer' }),
+                h('button', { className: 'sa-btn primary', onClick: () => void act('ops-answer', { opId: op.id, decision: 'allow' }) }, t('ops.allow')),
+                h('button', { className: 'sa-btn', onClick: () => void act('ops-answer', { opId: op.id, decision: 'deny' }) }, t('ops.deny'))))))
+          : null,
         h('div', { className: 'sa-ticket-tools' },
           h('span', { className: 'sa-hint' }, boardAll ? t('workflow.allHint') : `${t('board.tickets')} ${tickets.length}`),
           h('span', { className: 'sa-spacer' }),

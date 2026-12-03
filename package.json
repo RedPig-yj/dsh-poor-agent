@@ -1,6 +1,6 @@
 {
   "name": "dsh-poor-agent",
-  "version": "2.1.1",
+  "version": "2.1.6",
   "description": "DSH orchestration plugin that splits work into tickets and runs each one in an isolated Worker session, in parallel.",
   "type": "module",
   "license": "MIT",

@@ -21,7 +21,30 @@ function makeCtx(withSubagents = true) {
       return () => { if (typeof dispose === 'function') dispose() }
     },
     on() { return () => {} },
-    get() { return undefined },
+    roots: [],
+    get(name) {
+      if (name === 'sandboxPolicy') {
+        return {
+          registerWritableRoot(session, root) {
+            ctx.roots.push({ sessionId: session?.id ?? null, root })
+            return () => {}
+          },
+        }
+      }
+      if (name === 'sessions') {
+        return { get(id) { return id ? { id } : undefined } }
+      }
+      if (name === 'fs') {
+        return {
+          async resolve(filePath) { return { path: filePath } },
+          async stat() { return ctx.fsExists ? { version: 1 } : null },
+          async readText() { return 'old' },
+          async writeText(target, content) { return { operation: ctx.fsExists ? 'update' : 'create', after: content, target } },
+          async editText() { return { operation: 'edit' } },
+        }
+      }
+      return undefined
+    },
     subagents: withSubagents ? {
       started: [],
       async startActivation(spec) {
@@ -42,8 +65,8 @@ async function check(name, fn) {
 
 const { ctx, tools } = makeCtx()
 await plugin.apply(ctx, { role: 'router', maxWorkers: 2, workerPreset: 'super-agent-worker', storeDir })
-await check('router registers 10 tools', () => {
-  const want = ['ticket_create', 'ticket_send', 'ticket_list', 'ticket_get', 'ticket_close', 'ticket_retry', 'ticket_reuse', 'deliver_file', 'memory_read', 'memory_save']
+await check('router registers 12 tools', () => {
+  const want = ['ticket_create', 'ticket_send', 'ticket_list', 'ticket_get', 'ticket_close', 'ticket_retry', 'ticket_reuse', 'deliver_file', 'memory_read', 'memory_save', 'write', 'edit']
   const got = [...tools.keys()]
   if (JSON.stringify(got.sort()) !== JSON.stringify(want.sort())) throw new Error('got ' + got.join(','))
 })
@@ -87,6 +110,27 @@ await check('ticket_get contains brief', () => {
 })
 const filled = await tools.get('ticket_list').execute({ limit: 5 }, routerExec)
 await check('ticket_list accepts limit', () => { if (!filled.message) throw new Error('empty') })
+await check('ticket_create with writable_roots registers sandbox roots', async () => {
+  const extraDir = mkdtempSync(path.join(tmpdir(), 'sa-extra-'))
+  const res = await tools.get('ticket_create').execute(
+    { title: 'roots test', brief: 'write to extra dir', writable_roots: [extraDir] },
+    routerExec,
+  )
+  if (!/T-[a-z0-9]+/.test(res.message)) throw new Error('no ticket id')
+  if (!ctx.roots.some((item) => item.root === extraDir)) throw new Error('registerWritableRoot not called')
+  const listed = await tools.get('ticket_list').execute({}, routerExec)
+  if (!listed.message.includes('roots test')) throw new Error('ticket not listed')
+})
+await check('ticket_create rejects missing writable root', async () => {
+  let failed = false
+  try {
+    await tools.get('ticket_create').execute(
+      { title: 'bad root', brief: 'x', writable_roots: ['C:/definitely/not/existing/dir-xyz'] },
+      routerExec,
+    )
+  } catch { failed = true }
+  if (!failed) throw new Error('expected error for missing dir')
+})
 const closed = await tools.get('ticket_close').execute({ ticket_id: id, status: 'done', summary: 'closed by smoke', stop_worker: true }, routerExec)
 await check('ticket_close returns closed message', () => {
   if (!closed.message) throw new Error('empty')
@@ -117,6 +161,24 @@ await check('memory_save writes and memory_read returns it', async () => {
   if (!memory.message.includes('产物统一放 out/ 目录')) throw new Error(memory.message)
 })
 
+await check('write creates new file without approval', async () => {
+  ctx.fsExists = false
+  const result = await tools.get('write').execute({ file_path: 'notes/a.txt', content: 'hello' }, { agent: { id: 'sess-router-1', session: { cwd: storeDir } } })
+  if (!String(result?.message ?? '').includes('已创建')) throw new Error(JSON.stringify(result))
+})
+
+await check('write overwrite is blocked and queued as pending op', async () => {
+  ctx.fsExists = true
+  let error = null
+  try {
+    await tools.get('write').execute({ file_path: 'notes/a.txt', content: 'hello2' }, { agent: { id: 'sess-router-1', session: { cwd: storeDir } } })
+  } catch (e) { error = e }
+  if (!error || !String(error.message).includes('DESTRUCTIVE_APPROVAL_REQUIRED')) throw new Error('expected destructive block, got ' + (error ? error.message : 'no error'))
+  const opsFile = await import('node:path').then((m) => m.join(storeDir, 'pending-ops.json'))
+  const ops = JSON.parse(await import('node:fs').then((m) => m.readFileSync(opsFile, 'utf8')))
+  if (!ops.some((op) => op.kind === 'overwrite' && op.path === 'notes/a.txt')) throw new Error(JSON.stringify(ops))
+})
+
 const w = makeCtx()
 await plugin.apply(w.ctx, { role: 'worker', storeDir })
 await check('worker registers ticket_report', () => {
@@ -128,6 +190,14 @@ const report = await w.tools.get('ticket_report').execute(
 )
 await check('ticket_report updates ticket', () => {
   if (!report.message) throw new Error('empty')
+})
+await check('capability_request records pending request', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sa-cap-'))
+  const res = await w.tools.get('capability_request').execute(
+    { ticket_id: id, kind: 'writable_dir', target: dir, reason: 'need export dir' },
+    { agent: { id: 'worker-agent' } },
+  )
+  if (!res.message.includes('已提交能力申请')) throw new Error(res.message)
 })
 const after = await tools.get('ticket_get').execute({ ticket_id: id }, routerExec)
 await check('router sees ready/closed status', () => {

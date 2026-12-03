@@ -34,6 +34,8 @@ let route = null
 const disposers = []
 const events = []
 const appliedPresets = []
+const writableRoots = []
+const sentMessages = []
 const ctx = {
   effect(fn) {
     const dispose = fn()
@@ -65,6 +67,21 @@ const ctx = {
         },
       }
     }
+    if (name === 'sandboxPolicy') {
+      return {
+        registerWritableRoot(session, root) {
+          writableRoots.push({ sessionId: session?.id, root })
+          return () => {}
+        },
+      }
+    }
+    if (name === 'agents') {
+      return {
+        get(id) {
+          return id ? { id, session: { id } } : undefined
+        },
+      }
+    }
     if (name === 'permissionPresets') {
       return {
         catalog() {
@@ -86,9 +103,26 @@ const ctx = {
         },
       }
     }
+    if (name === 'subagents') {
+      return {
+        namesOf(agent) {
+          return { self: agent?.id === 'sess-by-name' ? 'worker-t-test1' : 'someone-else' }
+        },
+        async sendMessage(sender, targetId, blocks) {
+          sentMessages.push({ senderId: sender?.id, targetId, text: blocks?.[0]?.text })
+          return 'msg-1'
+        },
+      }
+    }
     return undefined
   },
   logger: { warn: (...args) => console.warn('[warn]', ...args), info: () => {} },
+  subagents: {
+    async sendMessage(sender, targetId, blocks) {
+      sentMessages.push({ senderId: sender?.id, targetId, text: blocks?.[0]?.text })
+      return 'msg-1'
+    },
+  },
 }
 
 async function callRpc(method, payload) {
@@ -166,6 +200,20 @@ const foreign = await approvalListener.handler({
 }, () => Promise.resolve('unavailable'))
 if (foreign !== 'unavailable') throw new Error('FAIL: foreign approval should fall through to next()')
 
+// 身份兜底：agent.id 与工单记录不一致时，用 subagents.namesOf().self 与 workerName 匹配。
+const byName = approvalListener.handler({
+  agent: { id: 'sess-by-name' },
+  toolName: 'write',
+}, () => Promise.resolve('unavailable'))
+await new Promise((resolve) => setTimeout(resolve, 30))
+const namedState = (await callRpc('state', {})).value
+const namedPending = namedState.pendingApprovals.find((item) => item.toolName === 'write')
+if (!namedPending || namedPending.ticketId !== 'T-test1') {
+  throw new Error('FAIL: approval should match worker by name fallback')
+}
+await callRpc('approval-answer', { requestId: namedPending.id, decision: 'reject' })
+if (await byName !== 'rejected') throw new Error('FAIL: name-matched approval outcome')
+
 // 权限切换：Worker 会话与默认 Worker 权限。
 const setPreset = await callRpc('set-preset', { sessionId: 'sess-worker-1', preset: 'danger-full-access' })
 if (!setPreset || setPreset.ok !== true) throw new Error('FAIL: set-preset')
@@ -187,6 +235,47 @@ const deleted = await callRpc('ticket-delete', { ticketId: 'T-test1' })
 if (!deleted || deleted.ok !== true) throw new Error('FAIL: ticket-delete')
 if (deleted.value.removed !== true) throw new Error('FAIL: ticket-delete removed flag')
 if (deleted.value.tickets.some((item) => item.id === 'T-test1')) throw new Error('FAIL: ticket not removed')
+
+// 能力申请：Worker 上报 pendingCapability → 前台批准 → 注册可写根、唤醒 Worker、工单恢复 running。
+const extraDir = path.join(dir, 'exports')
+await fsp.mkdir(extraDir, { recursive: true })
+const rawCap = JSON.parse(await fsp.readFile(file, 'utf8'))
+rawCap.tickets.push({
+  id: 'T-cap1',
+  title: 'capability demo',
+  status: 'waiting',
+  stage: 'capability',
+  summary: '能力申请：writable_dir',
+  workerName: 'worker-t-cap1',
+  workerSessionId: 'sess-worker-cap',
+  routerSessionId: 'sess-router-1',
+  createdAt: '2026-01-01T00:02:00.000Z',
+  updatedAt: '2026-01-01T00:02:00.000Z',
+  reports: [],
+  pendingCapability: { id: 'C-1', kind: 'writable_dir', target: extraDir, reason: 'need export dir', at: '2026-01-01T00:02:00.000Z' },
+})
+await fsp.writeFile(file, JSON.stringify(rawCap, null, 2), 'utf8')
+const capState = (await callRpc('state', {})).value
+const capTicket = capState.tickets.find((item) => item.id === 'T-cap1')
+if (!capTicket || !capTicket.pendingCapability) throw new Error('FAIL: pendingCapability not exposed')
+const capAnswered = await callRpc('capability-answer', { ticketId: 'T-cap1', decision: 'grant' })
+if (!capAnswered || capAnswered.ok !== true) throw new Error('FAIL: capability-answer grant')
+const capAfter = capAnswered.value.tickets.find((item) => item.id === 'T-cap1')
+if (!capAfter || capAfter.pendingCapability !== null) throw new Error('FAIL: capability not cleared')
+if (capAfter.status !== 'running' || capAfter.stage !== 'capability-granted') throw new Error('FAIL: capability ticket state')
+if (!writableRoots.some((item) => item.root === extraDir && item.sessionId === 'sess-worker-cap')) {
+  throw new Error('FAIL: registerWritableRoot not called for worker session')
+}
+if (!sentMessages.some((item) => item.targetId === 'sess-worker-cap')) {
+  throw new Error('FAIL: worker was not woken after grant')
+}
+const capDenied = await callRpc('capability-answer', { ticketId: 'T-cap1', decision: 'grant' })
+if (!capDenied || capDenied.ok !== false) throw new Error('FAIL: second answer must fail (no pending request)')
+// 收尾：把能力测试工单置为结束，避免影响后面的工作流删除断言。
+const rawDone = JSON.parse(await fsp.readFile(file, 'utf8'))
+const capDone = rawDone.tickets.find((item) => item.id === 'T-cap1')
+if (capDone) { capDone.status = 'done'; capDone.stageGroup = 'ended' }
+await fsp.writeFile(file, JSON.stringify(rawDone, null, 2), 'utf8')
 
 // 重命名工作流：写入 sessions[id].title 并出现在 payload。
 const renamed = await callRpc('rename-workflow', { sessionId: 'sess-router-1', title: '  重构前台  ' })
