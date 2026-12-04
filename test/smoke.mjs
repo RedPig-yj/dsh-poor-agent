@@ -95,7 +95,7 @@ await check('ticket_create returns T- id and starts worker', () => {
   if (spec.provider !== 'spawn') throw new Error('provider ' + spec.provider)
   if (spec.agentPreset !== 'super-agent-worker') throw new Error('preset ' + spec.agentPreset)
   if (spec.maxDepth !== 1) throw new Error('maxDepth ' + spec.maxDepth)
-  if (spec.delivery !== 'parent') throw new Error('delivery ' + spec.delivery)
+  if (spec.delivery !== 'caller') throw new Error('delivery ' + spec.delivery)
 })
 
 const list = await tools.get('ticket_list').execute({}, routerExec)
@@ -130,10 +130,6 @@ await check('ticket_create rejects missing writable root', async () => {
     )
   } catch { failed = true }
   if (!failed) throw new Error('expected error for missing dir')
-})
-const closed = await tools.get('ticket_close').execute({ ticket_id: id, status: 'done', summary: 'closed by smoke', stop_worker: true }, routerExec)
-await check('ticket_close returns closed message', () => {
-  if (!closed.message) throw new Error('empty')
 })
 let deliverFailed = false
 try { await tools.get('deliver_file').execute({}, routerExec) } catch { deliverFailed = true }
@@ -184,9 +180,10 @@ await plugin.apply(w.ctx, { role: 'worker', storeDir })
 await check('worker registers ticket_report', () => {
   if (!w.tools.has('ticket_report')) throw new Error([...w.tools.keys()].join(','))
 })
+const workerSessionId = 'session-' + ctx.subagents.started[0].name
 const report = await w.tools.get('ticket_report').execute(
   { ticket_id: id, status: 'ready', stage: 'done', summary: 'created smoke.txt' },
-  { agent: { id: 'worker-agent' }, signal: undefined },
+  { agent: { id: workerSessionId }, signal: undefined },
 )
 await check('ticket_report updates ticket', () => {
   if (!report.message) throw new Error('empty')
@@ -198,6 +195,18 @@ await check('capability_request records pending request', async () => {
     { agent: { id: 'worker-agent' } },
   )
   if (!res.message.includes('已提交能力申请')) throw new Error(res.message)
+})
+const closed = await tools.get('ticket_close').execute({ ticket_id: id, status: 'done', summary: 'closed by smoke', stop_worker: true }, routerExec)
+await check('ticket_close returns closed message', () => {
+  if (!closed.message) throw new Error('empty')
+})
+await check('ticket_close clears pending capability', async () => {
+  const fsMod = await import('node:fs')
+  const pathMod = await import('node:path')
+  const snapshot = JSON.parse(fsMod.readFileSync(pathMod.join(storeDir, 'tickets.json'), 'utf8'))
+  const row = snapshot.tickets.find((t) => t.id === id)
+  if (!row) throw new Error('ticket missing')
+  if (row.pendingCapability) throw new Error('pendingCapability not cleared')
 })
 const after = await tools.get('ticket_get').execute({ ticket_id: id }, routerExec)
 await check('router sees ready/closed status', () => {

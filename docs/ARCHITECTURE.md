@@ -94,7 +94,7 @@ dsh-poor-agent/
 ├─ package.json        bundle 清单（dsh.bundle.patch + dsh.client）
 ├─ locale/             zh/en 显示元数据
 ├─ icon.svg
-├─ docs/               PLAN-v2.md（冻结方案）、ARCHITECTURE.md（本文）
+├─ docs/               ARCHITECTURE.md（本文）、AUDIT-v2.1.6.md（2.1.6 体检报告）
 └─ test/               离线测试（无需 DSH 运行时）
 ```
 
@@ -255,7 +255,7 @@ DSH 的沙箱提权在 Worker 子会话里是 **fail-closed** 的：`sandbox_per
     （`stage: capability-granted`）；拒绝则 `blocked` / `capability-denied`，Worker 不继续；
 - 可写根只对文件工具（`read` / `write` / `edit`）生效，`pwsh` / `bash` 子进程仍受会话启动时的沙箱根约束。
 
-### 9.4 破坏性操作护栏（v2.1.6）
+### 9.4 破坏性操作护栏（v2.2.0）
 
 v1 的缺口是「删除/移动/覆盖已有文件」没有硬拦截，全靠 persona 约束。2.1.6 起在 Host 侧兜底：
 
@@ -265,7 +265,7 @@ v1 的缺口是「删除/移动/覆盖已有文件」没有硬拦截，全靠 pe
   `git reset --hard`、`truncate` 等）；命中即登记 `{ kind: 'shell', agentId, ticketId, path: 命令, reason }`
   并抛出 `DESTRUCTIVE_APPROVAL_REQUIRED`；
 - **拦截点二：自带 `write` 工具**。写**已存在**的文件 → 登记 `{ kind: 'overwrite', path, before, after }` 并拒绝；
-  写新文件直接放行（`createIfAbsent`）。`edit` 不拦。预设里官方 `tool-fs` 的 `applyPatch` / `write` / `edit`
+  写新文件直接放行（`createIfAbsent`）。`edit` 编辑**已存在**的文件同样登记 `kind: 'edit'` 待批准（2.2.0 起与 `write` 同级）。预设里官方 `tool-fs` 的 `applyPatch` / `write` / `edit`
   已置 `false`，防止绕过；
 - **放行是一次性、按身份算**：`ops-answer` 批准后写 `destructive-allow.json`（`kind + agentId + path`，10 分钟过期，
   消费一次即失效）；`agentId` 缺失时按 `''` 匹配；
@@ -273,6 +273,9 @@ v1 的缺口是「删除/移动/覆盖已有文件」没有硬拦截，全靠 pe
   可重试一次，拒绝收到 `[ops_denied]` 要求说明原因并 `ticket_report(blocked)`；工单分别进 `running / ops-granted`
   或 `blocked / ops-denied`；
 - **逃生口**：配置 `allowDestructiveOps: true` 跳过拦截（默认 `false`）。
+- **批准后直写工作区外（v2.3.0）**：批准卡片放行后，工作区外的目标由插件进程直接写入并标记 `fallback: 'approved-direct-write'`；
+  2.1.6 里它会被 DSH 沙箱二次拒绝（`file access denied under workspace-write mode`）。同一版修掉了 `ctx.fs.resolve`
+  返回 `{ targetKey, displayPath }` 被当字符串拼路径的问题（报 `无法解析目标文件路径：[object Object]`）。
 - **边界**：shell 识别是正则启发式，混淆写法可能绕过；真正的数据安全仍需 DSH 审批策略 + `workspace-write` 预设。
 
 ---
@@ -354,6 +357,7 @@ Worker 预设只有 `ticket_report(ticket_id, status, summary, stage?)` 与 `cap
 | `approval-answer` | 允许一次 / 拒绝 |
 | `capability-answer` | 批准 / 拒绝 Worker 的 `capability_request`（`{ ticketId, decision }`） |
 | `ops-answer` | 破坏性操作批准 / 拒绝（`{ opId, decision }`） |
+| `branch-add` / `tree-turns` / `tree-annotate` | 记录会话分支关系 / 取每轮摘要（≤200 轮，每轮 ≤4000 字）/ 写入轮次注释（v2.3.0） |
 | `set-preset` | 改 Router/Worker 权限（Router 改动会触发待复核） |
 | `mandate-revoke` / `mandate-refresh` | 撤销授权 / 确认继续 |
 | `delivery-delete` / `delivery-workflow-delete` | 删交付记录 |
@@ -368,7 +372,7 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
 
 ### 安装
 
-1. DSH → Settings → Plugins → 搜索 `dsh-poor-agent` 安装（开发时选「安装本地 bundle」，指向本仓库根目录）；
+1. 从 GitHub 源安装：`dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v2.3.0"`（需本机 PATH 有 git；也可下载 Releases 里的 `dsh-poor-agent-2.3.0.tgz` 用绝对路径安装；开发时选「安装本地 bundle」指向本仓库根目录）；
 2. 重启 DSH（Host 半改动必须）；刷新页面；
 3. 新建会话 → 预设选「Poor Agent 主控（Router）」；
 4. 侧栏打开「Poor Agent」前台，首次发消息会自动绑定该会话。
@@ -410,7 +414,7 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
 
 ## 15. 工程验证
 
-离线测试（`test/`，无需 DSH 运行时）：`validate.cjs`、`smoke.mjs`（22 项）、`host.mjs`、`client.mjs`、`wake.mjs`、`state.mjs`、`effects.mjs`、`store.mjs`、`mandate.mjs`、`markdown.mjs`，10 个文件 72 条断言，全部通过。
+离线测试（`test/`，无需 DSH 运行时）：`validate.cjs`、`smoke.mjs`（23 项）、`host.mjs`、`client.mjs`、`wake.mjs`、`state.mjs`、`effects.mjs`、`store.mjs`、`mandate.mjs`、`markdown.mjs`、`regression.mjs`（12 项）、`approved-write.mjs`、`settlement-gate.mjs`，13 个文件 87 条断言，全部通过。
 
 headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 
@@ -433,6 +437,8 @@ headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 - [x] M4 Mandate 授权凭证
 - [x] 可写目录 + 能力申请通道（v2.1.3）
 - [x] 破坏性操作硬护栏（v2.1.6）
+- [x] 体检修复：edit 同级护栏、唤醒先落盘、存储自愈、RPC 契约（v2.2.0）
+- [x] 主控会话分支 + 会话树（v2.3.0）
 - [ ] 多实例/多机（store 层锁与服务化）
 - [ ] Mandate 显式授权 UI（basis/scope 编辑）
 - [ ] Worker 侧结构化产物（diff/artifact 归档）
@@ -440,11 +446,30 @@ headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 
 ---
 
-## 17. 开源发布信息
+## 17. 会话分支与会话树（v2.3.0）
+
+### 分支
+
+- 主控每轮 `session.turn` 结束（该轮有 assistant 消息）后，前台在回复下方渲染「在新会话中分支」；
+- 点击 → `sessions.fork({ sessionId, atSeq, increaseTitle: true })` 得到新会话 → 调 RPC `branch-add` 落一条关系
+  `{ sessionId, parentId, workflowId, atSeq, turn, title }`；
+- `state` 载荷带 `branches`，工作台据此把分支会话画进树；分支是**快照复制**，不共享原会话之后的上下文。
+
+### 会话树
+
+- RPC `tree-turns`：按 `sessionId` 返回每一轮的 `seq` / 角色 / 摘要，最多 200 轮、每轮截断 4000 字；
+- RPC `tree-annotate`：写入或清空某一轮的注释（随 `tickets.json` 一起持久化）；
+- 前台用 SVG 画圆点与连线：竖线表示同一会话的轮次，斜线表示分支；点节点跳转并滚动到该轮，悬停显示该轮全文，
+  右键加注释，200 轮以内不折叠；
+- 节点标题过长时截断显示、悬停给全文；时间统一为 `YYYY-MM-DD HH:MM`。
+
+---
+
+## 18. 开源发布信息
 
 - **许可证**：MIT。仓库根有 `LICENSE`，`package.json` 已声明 `license: "MIT"`，版权行 `Copyright (c) 2026 RedPig-yj`。
-- **仓库结构**：本仓库根即插件根。npm 包只带 `index.js`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`README.md`、`README.zh-CN.md`、`docs/ARCHITECTURE.md`（见 `package.json` 的 `files`）；`test/`、`docs/PLAN-v2.md` 与发布记录留在仓库，但不进 npm 包。
+- **仓库结构**：本仓库根即插件根。npm 包只带 `index.js`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`README.md`、`README.zh-CN.md`、`docs/ARCHITECTURE.md`、`docs/AUDIT-v2.1.6.md`（见 `package.json` 的 `files`）；`test/` 留在仓库但不进 npm 包。
 - **命名**：对外名 Poor Agent，npm 包名 `dsh-poor-agent`；`dsh.bundle.patch` 与 `dsh.client` 声明保持不变。存储目录仍为 `~/.dsh/super-agent`，这是已安装用户的兼容约定，不随改名迁移。
-- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.1.6`。
+- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.3.0`。
 - **贡献**：先跑 `npm test` 全绿；改 Host 逻辑需补对应 harness 测试（`test/host.mjs` 的 fake ctx 模式可直接复用）。
 - **敏感信息**：仓库内不要带 `.credentials.yaml`、`~/.dsh` 数据、实验过程日志（`.dsh-restore`、`runs/`、`client-log.jsonl`）。

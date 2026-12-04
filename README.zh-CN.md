@@ -60,6 +60,26 @@ Poor Agent 把「编排」从「执行」里拆出来：
 - **对话可读性**：回复按 Markdown 渲染（标题、列表、表格、引用、代码块、行内代码、加粗、链接），连续工具调用折叠成一行。
 - **零额外依赖**：插件本身不拉运行时依赖，存储用 Node 内置 `node:sqlite`（不可用时自动回退 JSON）。
 
+## 2.2.0 体检修复（2026-12-03）
+
+对 2.1.6 做了一次完整审阅（结论见 `docs/AUDIT-v2.1.6.md`），修掉全部 P1 与关键 P2：
+
+- `edit` 编辑已存在文件现在与 `write` 同级，同样要「允许一次」（2.1.6 里 `edit` 完全绕过护栏）；
+- 唤醒卡片先落盘再标记，崩溃/重启不丢，`wakeMergeMs` 合并窗口真正生效；
+- 存储自愈：SQLite 状态损坏时自动从 `tickets.json` 恢复并留档（`state.corrupt.<ts>`）；
+- 未知 RPC 方法返回 `bad-request`（此前静默返回全量快照）；
+- Worker 改 `delivery: 'caller'`，完成通知只走 `[worker_report]`，不再重复唤醒主控。
+
+## 2.3.0 会话分支与会话树（2026-12-04）
+
+- **任意一轮都能分叉**：主控每轮回复下面有「在新会话中分支」按钮，基于该轮快照 `sessions.fork` 新建会话；
+  Host 侧记一条 `branch-add` 关系（父会话 / 分支会话 / 工作流 / 第几轮），分支是快照复制，不继承原会话之后的上下文。
+- **会话树**：工作台把主控对话画成树——根、分支、每一轮各是一个节点；点节点跳到该轮，右键加注释，悬停看全文，
+  200 轮以内的长会话一眼看得清走向。
+- **状态色统一**：工单状态点、工作流计数、审批卡片共用一套调色板（进行中蓝、完成绿、归档灰、失败红、待批琥珀）。
+- **批准后直写**：批准写工作区外的文件后由插件直接落盘，不再被 DSH 沙箱二次拒绝；同时修掉了 `ctx.fs.resolve`
+  返回值（`{ targetKey, displayPath }`）被当字符串拼路径、报「无法解析目标文件路径：[object Object]」的问题。
+
 ## 环境与兼容性
 
 | 项目 | 要求 |
@@ -72,15 +92,24 @@ Poor Agent 把「编排」从「执行」里拆出来：
 
 ## 安装
 
-### 从 npm 安装（推荐）
+### 从 GitHub 源安装（推荐）
 
-1. 打开 DSH → **设置 → 插件**。
-2. 搜索包名 `dsh-poor-agent` 并安装。
-3. **重启 DSH**。Host 侧的工具、状态接口和预设只在启动时加载，热重载不生效。
-4. 刷新页面：侧栏出现 **「Poor Agent」** 即安装成功。
+```powershell
+# 锁定到发布提交。需要本机 PATH 里有 git —— DSH 桌面端不自带 git。
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v2.3.0"
+```
+
+装完**重启 DSH**（Host 侧的工具、状态接口和预设只在启动时加载，热重载不生效），然后刷新页面：侧栏出现
+**「Poor Agent」** 即安装成功。
+
+### 从本地 tgz 安装（无 git、无外网）
+
+1. 从 Releases 页下载 `dsh-poor-agent-2.3.0.tgz`，或自己跑 `npm pack` 打一个。
+2. DSH → **设置 → 插件** → 安装，粘贴该 `.tgz` 的**绝对路径**，例如 `C:\tmp\dsh-poor-agent-2.3.0.tgz`。
+3. 重启 DSH，刷新页面。
 
 > 插件以 bundle 形式发布（`dsh.bundle.patch` + `dsh.client`），安装时会自动插入两个预设和一个 Host 行，
-> 不需要你手改 `cordis.patch.yml`。
+> 不需要你手改 `cordis.patch.yml`。目前还没有 npm 发布，请从 GitHub 源或 tgz 安装。
 
 ### 从本地目录安装（开发自测）
 
@@ -237,17 +266,19 @@ Worker 默认只能写自己的 cwd。要写工作区之外的目录，走两条
 > 为什么不能直接提权：Worker 子会话里的 `sandbox_permissions` 是 fail-closed 的，带 `danger-full-access` 重试只会拿到固定
 > 拒绝文本，不会进审批、也不会出卡片。**不要让 Worker 重试提权**，用 `capability_request`。
 
-## 破坏性操作护栏（v2.1.6）
+## 破坏性操作护栏（v2.2.0）
 
 删除、移动、清空、覆盖已有文件这类操作不再只靠提示词自律：
 
 - **shell 命令**：`pwsh` / `bash` 命中 `Remove-Item`、`Clear-Content`、`Move-Item`、`Rename-Item`、`rm`、`del`、`mv`、
   `rmdir`、`unlink`、`truncate`、`git clean`、`git reset --hard`、`reg delete` 等模式 → 命令不执行，前台出现
   「破坏性操作待批准」卡片（命令、所属工单、允许一次 / 拒绝）。
-- **文件工具**：Host 自带的 `write` 写**已存在**的文件会被拦下并登记待批准（新建文件不受影响）；
-  官方 `tool-fs` 的 `applyPatch` / `write` / `edit` 在预设里已关闭，避免从官方工具绕过。
+- **文件工具**：Host 自带的 `write` 写**已存在**的文件会被拦下并登记待批准，`edit` 编辑已存在文件同样要批准
+  （新建文件不受影响）；官方 `tool-fs` 的 `applyPatch` / `write` / `edit` 在预设里已关闭，避免从官方工具绕过。
 - **放行是一次性的**：点「允许一次」只对当前 Agent 的同一个命令/路径生效，10 分钟后失效；工单回到 `running`，
   Worker 收到 `[ops_granted]`，可重试一次。点「拒绝」则工单进 `blocked / ops-denied`，Worker 需说明原因并汇报阻塞。
+- **批准后直写（v2.3.0）**：批准写工作区外的文件后，由插件进程直接落盘（`fallback: 'approved-direct-write'`），
+  不会再被 DSH 沙箱二次拒绝。
 - 命令行识别是正则启发式，混淆写法（变量拼接、编码执行）可能绕过；真正的数据安全仍建议保持 `workspace-write`
   并配合 DSH 审批策略。
 - 受控环境可用 `allowDestructiveOps: true` 关掉拦截（默认关闭）。

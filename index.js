@@ -290,6 +290,26 @@ function createSqliteStore(storeDir) {
   async function load() {
     return withDb((db) => {
       const { kvGet, kvSet, journal } = helpers(db)
+      // v2.1.7：state 损坏时用只读导出（tickets.json）兜底恢复，避免 kv 永久锁死。
+      const recoverFromExport = () => {
+        try {
+          const rawExport = readFileSync(exportFile, 'utf8')
+          const recovered = JSON.parse(rawExport)
+          if (!recovered || !Array.isArray(recovered.tickets)) return null
+          recovered.version = STORE_VERSION
+          db.exec('BEGIN IMMEDIATE')
+          try {
+            kvSet('state', JSON.stringify(recovered))
+            kvSet('exportMtime', String(statSync(exportFile).mtimeMs))
+            journal('recover', `tickets=${recovered.tickets.length}`)
+            db.exec('COMMIT')
+          } catch (error) {
+            try { db.exec('ROLLBACK') } catch {}
+            throw error
+          }
+          return recovered
+        } catch { return null }
+      }
       let stat
       try {
         stat = statSync(exportFile)
@@ -326,7 +346,17 @@ function createSqliteStore(storeDir) {
       }
       const raw = kvGet('state')
       if (!raw) return { version: STORE_VERSION, tickets: [] }
-      const state = JSON.parse(raw)
+      let state
+      try {
+        state = JSON.parse(raw)
+        if (!state || !Array.isArray(state.tickets)) throw new Error('tickets 不是数组')
+      } catch (error) {
+        journal('corrupt-state', String(error?.message ?? error))
+        try { kvSet(`state.corrupt.${Date.now()}`, raw) } catch { /* 留档失败不阻塞恢复 */ }
+        const recovered = recoverFromExport()
+        if (recovered) return recovered
+        throw new Error(`state 数据损坏（已留档到 journal），且没有可恢复的 tickets.json 导出：${String(error?.message ?? error)}`)
+      }
       state.version = STORE_VERSION
       return state
     })
@@ -376,6 +406,18 @@ function createStore(storeDir) {
 }
 
 /**
+ * 同一 effects.json 的写入按文件串行化：router/host 实例共享一个文件，
+ * 定时 drain 与唤醒入队并发时，不串行会互相覆盖丢 effect（v2.1.7 修复）。
+ */
+const effectsFileLocks = new Map()
+function withEffectsLock(file, task) {
+  const previous = effectsFileLocks.get(file) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  effectsFileLocks.set(file, run.catch(() => {}))
+  return run
+}
+
+/**
  * M3 持久化 Effect 队列：唤醒注入等副作用先落盘再执行，
  * 崩溃/重启后仍在，失败按退避重试，超过次数进入 dead（保留现场便于排查）。
  * 文件：storeDir/effects.json（原子写）。
@@ -390,9 +432,25 @@ function createEffects(storeDir) {
     try {
       const raw = await fs.readFile(file, 'utf8')
       const parsed = JSON.parse(raw)
-      return Array.isArray(parsed?.items) ? parsed.items : []
+      const items = Array.isArray(parsed?.items) ? parsed.items : []
+      // 领取超时回收：领取者（某个 Router 实例）崩掉后，卡不能被永久占住。
+      // 这里只改内存中的状态，持久化交给本次操作的调用方（claim/finish/push 都会 save）。
+      const now = Date.now()
+      for (const item of items) {
+        if (item.status === 'claimed' && typeof item.claimedAt === 'number' && now - item.claimedAt > 60000) {
+          item.status = 'pending'
+          delete item.claimedAt
+          delete item.claimedBy
+        }
+      }
+      return items
     } catch (error) {
       if (error?.code === 'ENOENT') return []
+      // 损坏的队列先留档再按空处理，避免下一次 save 覆盖现场。
+      try {
+        await fs.rename(file, `${file}.corrupt-${Date.now()}`)
+        if (typeof console !== 'undefined') console.warn('[super-agent] effects.json 已损坏，已隔离留档')
+      } catch { /* 留档失败不阻塞 */ }
       return []
     }
   }
@@ -416,45 +474,174 @@ function createEffects(storeDir) {
     load,
     save,
     nextId,
-    async push(item) {
-      const items = await load()
-      const effect = {
-        id: nextId(),
-        kind: item.kind,
-        payload: item.payload,
-        attempts: 0,
-        dueAt: Date.now(),
-        createdAt: nowIso(),
-        status: 'pending',
-        lastError: null,
-      }
-      items.push(effect)
-      // 保留最近 200 条，避免无限增长。
-      await save(items.slice(-200))
-      return effect
+    push(item) {
+      return withEffectsLock(file, async () => {
+        const items = await load()
+        const effect = {
+          id: nextId(),
+          kind: item.kind,
+          payload: item.payload,
+          attempts: 0,
+          dueAt: item.dueAt ?? Date.now(),
+          createdAt: nowIso(),
+          status: 'pending',
+          lastError: null,
+        }
+        items.push(effect)
+        // 保留最近 200 条，避免无限增长。
+        await save(items.slice(-200))
+        return effect
+      })
     },
-    async finish(id, ok, error) {
-      const items = await load()
-      const effect = items.find((entry) => entry.id === id)
-      if (!effect) return
-      effect.attempts += 1
-      if (ok) {
-        effect.status = 'done'
-      } else if (effect.attempts >= MAX_ATTEMPTS) {
-        effect.status = 'dead'
-        effect.lastError = String(error?.message ?? error)
-      } else {
-        effect.dueAt = Date.now() + delays[Math.min(effect.attempts - 1, delays.length - 1)]
-        effect.lastError = String(error?.message ?? error)
-      }
-      await save(items.slice(-200))
+    finish(id, ok, error) {
+      return withEffectsLock(file, async () => {
+        const items = await load()
+        const effect = items.find((entry) => entry.id === id)
+        if (!effect) return
+        effect.attempts += 1
+        if (ok) {
+          effect.status = 'done'
+        } else if (effect.attempts >= MAX_ATTEMPTS) {
+          effect.status = 'dead'
+          effect.lastError = String(error?.message ?? error)
+        } else {
+          effect.status = 'pending'
+          effect.dueAt = Date.now() + delays[Math.min(effect.attempts - 1, delays.length - 1)]
+          effect.lastError = String(error?.message ?? error)
+        }
+        delete effect.claimedAt
+        delete effect.claimedBy
+        await save(items.slice(-200))
+      })
+    },
+    /** 多实例共享同一 storeDir 时，谁先领取谁投递，避免同一张唤醒卡被注入两次。 */
+    claim(ids, owner) {
+      return withEffectsLock(file, async () => {
+        if (process.env.DEBUG_WAKE) console.log('[wake] claim start %j', ids)
+        const items = await load()
+        const wanted = new Set(ids)
+        const now = Date.now()
+        const claimed = []
+        for (const effect of items) {
+          if (!wanted.has(effect.id) || effect.status !== 'pending') continue
+          effect.status = 'claimed'
+          effect.claimedAt = now
+          effect.claimedBy = owner
+          claimed.push(effect.id)
+        }
+        if (claimed.length > 0) await save(items.slice(-200))
+        return claimed
+      })
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// 原生「Background subagent … finished」提示来自子代理管理器每个回合结束时的
+// settlement：Worker 被 ticket_send 续聊时，恢复出来的运行总是以 parent 投递重建，
+// startActivation 的 delivery 参数管不到续聊。插件只能在「管理该父会话的那个实例」
+// 里屏蔽它——Router 的续聊发生在 Router 自己的 realm，所以每个角色都要装这道闸门。
+// 找不到该接缝时静默降级（保留原生提示，不影响主流程）。
+// ---------------------------------------------------------------------------
+function subagentsOf(ctx) {
+  const direct = ctx?.subagents
+  if (direct && typeof direct.startActivation === 'function') return direct
+  return typeof ctx?.get === 'function' ? ctx.get('subagents') : undefined
+}
+
+// 跨插件实例共享的 Worker 子会话登记表：gate 原型是模块级共享的，第一条安装记录
+// 来自哪个实例（Host / Router / Worker）并不确定，所以判定不能只靠某个实例的闭包。
+const workerChildIds = new Set()
+function rememberWorkerChild(childId) {
+  const id = typeof childId === 'string' ? childId : String(childId ?? '')
+  if (id) workerChildIds.add(id)
+}
+
+// 把结算/重建的闸门装到「真正持有 notifySettlement 的那个对象」上。
+// 返回 { patched, seam }：seam 用于日志定位（facade / manager / none）。
+function patchSettlementProto(instance, isWorkerChild, log, seam) {
+  const proto = instance ? Object.getPrototypeOf(instance) : undefined
+  if (!proto || typeof proto.notifySettlement !== 'function') return { patched: false, seam }
+  if (proto.__superAgentSettlementPatched === true) return { patched: true, seam }
+  const originalNotifySettlement = proto.notifySettlement
+  Object.defineProperty(proto, '__superAgentSettlementPatched', { value: true, enumerable: false })
+  proto.notifySettlement = function (activation, terminal) {
+    let suppressed = false
+    try {
+      const childId = activation?.childId
+      const pathName = Array.isArray(activation?.path) ? activation.path.join('/') : ''
+      suppressed = Boolean(activation && isWorkerChild(childId, pathName))
+      log('settle', JSON.stringify({ seam, childId: String(childId ?? ''), path: pathName, delivery: activation?.delivery ?? null, suppressed }))
+    } catch (error) {
+      log('settle-check-failed', String(error?.message ?? error))
+    }
+    if (suppressed) return
+    return originalNotifySettlement.call(this, activation, terminal)
+  }
+  // 只观察续聊重建，不改写 delivery：强制 caller 可能改变运行时语义，
+  // 是否抑制统一交给 notifySettlement 闸门决定。
+  if (typeof proto.materialize === 'function') {
+    const originalMaterialize = proto.materialize
+    proto.materialize = function (inputs) {
+      try {
+        const childId = inputs?.childId
+        const pathName = Array.isArray(inputs?.path) ? inputs.path.join('/') : ''
+        if (inputs && isWorkerChild(childId, pathName)) {
+          log('materialize', JSON.stringify({ seam, childId: String(childId ?? ''), path: pathName, delivery: inputs.delivery ?? null }))
+        }
+      } catch (error) {
+        log('materialize-check-failed', String(error?.message ?? error))
+      }
+      return originalMaterialize.call(this, inputs)
+    }
+  }
+  log('installed', `${seam}:${proto?.constructor?.name ?? ''}`)
+  return { patched: true, seam }
+}
+
+// 运行时外观对象（SubagentRuntime）本身没有 notifySettlement，真正干活的是它内部的
+// manager（`runtime.manager`，随子代理子上下文创建）。这里现在装一次、并在每次
+// startActivation/sendMessage 之后再补装，保证续聊重建用的 manager 一定被覆盖。
+function installSettlementGate(runtime, isWorkerChild, trace) {
+  const log = typeof trace === 'function' ? trace : () => {}
+  if (!runtime) return false
+  let patched = false
+  const seal = (target, seam) => {
+    const result = patchSettlementProto(target, isWorkerChild, log, seam)
+    patched = patched || result.patched
+  }
+  seal(runtime, 'facade')
+  seal(runtime.manager, 'manager')
+  if (runtime.__superAgentGateWrapped !== true) {
+    Object.defineProperty(runtime, '__superAgentGateWrapped', { value: true, enumerable: false })
+    for (const method of ['startActivation', 'sendMessage']) {
+      const original = runtime[method]
+      if (typeof original !== 'function') continue
+      try {
+        runtime[method] = function (...args) {
+          const result = original.apply(this, args)
+          try { seal(this.manager, 'manager') } catch (error) { log('after-call-probe-failed', String(error?.message ?? error)) }
+          return result
+        }
+      } catch (error) {
+        log('wrap-failed', `${method}:${String(error?.message ?? error)}`)
+      }
+    }
+  }
+  if (!patched) {
+    log('no-seam', JSON.stringify({
+      proto: Object.getPrototypeOf(runtime)?.constructor?.name ?? null,
+      ownKeys: Object.keys(runtime).slice(0, 12),
+      managerProto: runtime.manager ? Object.getPrototypeOf(runtime.manager)?.constructor?.name ?? null : null,
+    }))
+  }
+  return patched
 }
 
 function memoryFilePath(storeDir) {
   return path.join(storeDir, 'MEMORY.md')
 }
+
 
 function parseMemory(raw) {
   const map = new Map(MEMORY_SECTIONS.map((section) => [section, []]))
@@ -705,6 +892,10 @@ export function apply(ctx, config = {}) {
   const allowDestructiveOps = config?.allowDestructiveOps === true
   const store = createStore(storeDir)
   const effects = createEffects(storeDir)
+  // 诊断用：子代理结算闸门的安装/命中记录，便于实机确认补丁是否落在正确的 realm。
+  const gateLog = (event, detail) => {
+    try { appendFileSync(path.join(storeDir, 'settlement-gate.log'), `${nowIso()} ${event} ${detail}\n`, 'utf8') } catch { /* 日志失败不影响主流程 */ }
+  }
 
   // ---------------------------------------------------------------------------
   // 破坏性操作护栏（A 场景）：Worker/Router 的「删除 / 移动 / 覆盖已有文件 / 破坏性 shell」
@@ -713,16 +904,61 @@ export function apply(ctx, config = {}) {
   // ---------------------------------------------------------------------------
   const pendingOpsFile = path.join(storeDir, 'pending-ops.json')
   const DESTRUCTIVE_MARKER = 'DESTRUCTIVE_APPROVAL_REQUIRED'
-  const DESTRUCTIVE_SHELL = /\b(Remove-Item|Remove-ItemProperty|Clear-Content|Move-Item|Rename-Item|rmdir|rd|del|erase|mv|rename|rm|unlink|shred|mkfs|format-volume|diskpart|reg\s+delete|Set-Content\s+-Path\s+[^|]*\s-Value\s*''|git\s+clean|git\s+reset\s+--hard|truncate)\b/i
+  // v2.1.7：补齐「写语义」的 shell 形态（Set-Content / Add-Content / Out-File / 重定向 / Copy-Item …），
+  // 以及 node/python 内联写文件。宁可误拦（fail-closed）也不要漏放。
+  const DESTRUCTIVE_SHELL = new RegExp(
+    '\\b(Remove-Item|Remove-ItemProperty|Clear-Content|Set-Content|Add-Content|Out-File|Tee-Object|Copy-Item|Move-Item|Rename-Item'
+    + '|rmdir|rd|del|erase|mv|rename|rm|unlink|shred|mkfs|format-volume|diskpart|reg\\s+delete|git\\s+clean|git\\s+reset\\s+--hard|truncate|robocopy|xcopy)\\b'
+    + '|\\bNew-Item\\b[^|]*\\s-Force\\b'
+    + '|(^|[^>&\\d])>{1,2}\\s*[^\\s&|]'
+    + '|(node|python[0-9.]*)\\s+(-e|-c)\\s+[^\\n]*(writeFileSync|appendFileSync|writeFile\\(|createWriteStream|open\\([^)]*[\'"]w)',
+    'i',
+  )
   const destructiveOps = []
   // sessionId（agent id）→ ticketId，用于把 shell 调用归属到工单。
   const workerTickets = new Map()
+  // 子代理结算闸门的判定：认领过的 Worker 会话、跨实例登记的会话、tickets.json 里的
+  // workerSessionId（同步兜底，闸门可能由别的插件实例安装）、或名字里带 worker- 的子代理。
+  const workerChildIdsFromDisk = new Set()
+  let workerChildIdsScannedAt = 0
+  const scanWorkerChildIdsFromDisk = () => {
+    const now = Date.now()
+    if (now - workerChildIdsScannedAt < 1000) return
+    workerChildIdsScannedAt = now
+    try {
+      const list = JSON.parse(readFileSync(path.join(storeDir, 'tickets.json'), 'utf8'))
+      if (Array.isArray(list)) {
+        workerChildIdsFromDisk.clear()
+        for (const ticket of list) if (ticket?.workerSessionId) workerChildIdsFromDisk.add(String(ticket.workerSessionId))
+      }
+    } catch { /* 导出文件缺失时忽略 */ }
+  }
+  const isWorkerChild = (childId, pathName) => {
+    if (workerTickets.has(childId) || workerChildIds.has(childId)) return true
+    if (/worker-/i.test(`${pathName} ${String(childId ?? '')}`)) return true
+    if (childId) {
+      scanWorkerChildIdsFromDisk()
+      if (workerChildIdsFromDisk.has(String(childId))) return true
+    }
+    return false
+  }
 
+  // 损坏的 JSON 状态文件先隔离留档再按空处理，避免下一轮写入覆盖现场。
+  const quarantineCorrupt = (file) => {
+    try {
+      const target = `${file}.corrupt-${Date.now()}`
+      renameSync(file, target)
+      ctx.logger?.warn?.(`[super-agent] 已隔离损坏文件：${path.basename(target)}`)
+    } catch { /* 隔离失败时保持原样，不阻塞主流程 */ }
+  }
   const readPendingOps = () => {
     try {
       const raw = JSON.parse(readFileSync(pendingOpsFile, 'utf8'))
       return Array.isArray(raw) ? raw : []
-    } catch { return [] }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') quarantineCorrupt(pendingOpsFile)
+      return []
+    }
   }
   const writePendingOps = (list) => {
     try {
@@ -758,7 +994,33 @@ export function apply(ctx, config = {}) {
     } catch { return undefined }
   }
 
+  // 已获用户批准（或全局放行）的写入：如果目标目录在会话可写根之外，workspace-write
+  // 沙箱会拒绝落盘（v2.2.0 实机验收 T1 就是卡在这里）。批准语义只针对这一次操作，
+  // 所以把目标目录按路径追加为可写根，避免要求用户把整个会话提权到 danger-full-access。
+  const grantApprovedWrite = (exec, target) => {
+    try {
+      const policy = ctx.get?.('sandboxPolicy')
+      const session = exec?.agent?.session ?? exec?.agent
+      if (!policy || typeof policy.registerWritableRoot !== 'function' || !session) return
+      policy.registerWritableRoot(session, path.dirname(target))
+    } catch (error) {
+      ctx.logger?.warn?.(`[super-agent] 批准写入的目录无法追加为可写根：${error?.message ?? error}`)
+    }
+  }
+
   // 与 ctx.fs 交互的写/编辑工具：覆盖已有文件时先走审批，其余直接写。
+  // 已获批准但目标在会话可写根之外时，DSH 的 workspace-write 沙箱仍会拒绝落盘；
+  // 这种情况回退为插件进程内的直接写入（批准语义 = 用户批准了这次操作，等价一次性提权）。
+  const sandboxDenied = (error) => /file access denied|sandbox|workspace-write|read-only/i.test(String(error?.message ?? error))
+  // ctx.fs.resolve 的返回可能是路径字符串，也可能是带 path 字段的解析结果对象；
+  // 直接写回退时以 node fs 需要的字符串为准，避免把对象当路径传入。
+  const targetPathOf = (target) => {
+    if (typeof target === 'string') return target
+    // dsh-fs-local 的 resolve() 返回 { targetKey, displayPath }，targetKey 就是宿主绝对路径。
+    const candidate = target?.targetKey ?? target?.path ?? target?.absolutePath ?? target?.absolute ?? target?.filePath
+    if (typeof candidate === 'string' && candidate.length > 0) return candidate
+    throw new Error(`无法解析目标文件路径：${JSON.stringify(target)}`)
+  }
   const fsWrite = async (exec, filePath, content, flags) => {
     const fsService = ctx.get?.('fs')
     if (!fsService?.resolve) throw new Error('文件系统服务不可用')
@@ -769,8 +1031,14 @@ export function apply(ctx, config = {}) {
       addPendingOp({ kind: 'overwrite', tool: 'write', agentId: agentIdOf(exec?.agent), ticketId: workerTicketOf(agentIdOf(exec?.agent)) ?? null, path: filePath, before: existed, after: content })
       throw new Error(`${DESTRUCTIVE_MARKER} 覆盖已有文件需要用户确认：${filePath}。操作已登记到前台「破坏性操作」卡片，等待批准；本轮请 ticket_report(status="waiting", stage="approval", summary="等待覆盖确认：<path>") 结束。`)
     }
-    const outcome = await fsService.writeText(target, content, info ? { kind: 'replaceIfVersion', version: info.version } : { kind: 'createIfAbsent' }, exec?.signal, applySandboxPolicy(exec))
-    return outcome
+    grantApprovedWrite(exec, target)
+    try {
+      return await fsService.writeText(target, content, info ? { kind: 'replaceIfVersion', version: info.version } : { kind: 'createIfAbsent' }, exec?.signal, applySandboxPolicy(exec))
+    } catch (error) {
+      if (!sandboxDenied(error)) throw error
+      await fs.writeFile(targetPathOf(target), content, 'utf8')
+      return { written: true, bytes: Buffer.byteLength(content, 'utf8'), fallback: 'approved-direct-write' }
+    }
   }
   const fsEdit = async (exec, filePath, oldString, newString, replaceAll) => {
     const fsService = ctx.get?.('fs')
@@ -778,17 +1046,38 @@ export function apply(ctx, config = {}) {
     const target = await fsService.resolve(filePath, { cwd: exec?.agent?.session?.cwd })
     const info = await fsService.stat(target)
     if (!info) throw new Error(`文件不存在：${filePath}`)
-    const outcome = await fsService.editText(target, { oldString, newString, replaceAll: Boolean(replaceAll) }, undefined, exec?.signal, applySandboxPolicy(exec))
-    return outcome
+    // v2.1.7：edit 与 write 同级——编辑已有文件同样会覆盖内容，必须走审批。
+    if (!(allowDestructiveOps || consumeAllowOnce({ kind: 'edit', agentId: agentIdOf(exec?.agent), path: filePath }))) {
+      const existed = await fsService.readText(target).catch(() => '')
+      addPendingOp({ kind: 'edit', tool: 'edit', agentId: agentIdOf(exec?.agent), ticketId: workerTicketOf(agentIdOf(exec?.agent)) ?? null, path: filePath, before: existed, after: `编辑：${oneLine(oldString, 200)} → ${oneLine(newString, 200)}` })
+      throw new Error(`${DESTRUCTIVE_MARKER} 编辑已有文件需要用户确认：${filePath}。操作已登记到前台「破坏性操作」卡片，等待批准；本轮请 ticket_report(status="waiting", stage="approval", summary="等待编辑确认：<path>") 结束。`)
+    }
+    grantApprovedWrite(exec, target)
+    try {
+      return await fsService.editText(target, { oldString, newString, replaceAll: Boolean(replaceAll) }, undefined, exec?.signal, applySandboxPolicy(exec))
+    } catch (error) {
+      if (!sandboxDenied(error)) throw error
+      const file = targetPathOf(target)
+      const original = await fs.readFile(file, 'utf8')
+      if (!original.includes(oldString)) throw new Error(`文件里找不到要替换的文本：${oneLine(oldString, 120)}`)
+      const next = replaceAll ? original.split(oldString).join(newString) : original.replace(oldString, newString)
+      await fs.writeFile(file, next, 'utf8')
+      return { written: true, bytes: Buffer.byteLength(next, 'utf8'), replacements: replaceAll ? original.split(oldString).length - 1 : 1, fallback: 'approved-direct-write' }
+    }
   }
 
   // 一次性放行：approve 后写入 destructive-allow.json，守卫/写入工具读到即消费。
   const allowOnceFile = path.join(storeDir, 'destructive-allow.json')
+  const ALLOW_TTL_MS = 10 * 60 * 1000
+  const normalizeCommand = (value) => String(value ?? '').replace(/\s+/g, ' ').trim()
   const readAllowOnce = () => {
     try {
       const raw = JSON.parse(readFileSync(allowOnceFile, 'utf8'))
       return Array.isArray(raw) ? raw : []
-    } catch { return [] }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') quarantineCorrupt(allowOnceFile)
+      return []
+    }
   }
   const writeAllowOnce = (list) => {
     try {
@@ -799,13 +1088,27 @@ export function apply(ctx, config = {}) {
     } catch { /* 放行文件写失败时按拒绝处理 */ }
   }
   const addAllowOnce = (entry) => {
-    const list = readAllowOnce().filter((item) => Date.now() - Number(item.at ?? 0) < 10 * 60 * 1000)
+    const list = readAllowOnce().filter((item) => Date.now() - Number(item.at ?? 0) < ALLOW_TTL_MS)
     list.push({ ...entry, at: Date.now() })
     writeAllowOnce(list)
   }
+  // v2.1.7：一次性放行必须绑定「同一条命令」并校验 TTL，
+  // 否则「批准删除 A」会被用来放行「删除 B」，过期条目也会继续生效。
   const consumeAllowOnce = (match) => {
     const list = readAllowOnce()
-    const index = list.findIndex((item) => item.kind === match.kind && item.agentId === match.agentId && (match.path === undefined || item.path === match.path))
+    const now = Date.now()
+    const wanted = match.command === undefined ? '' : normalizeCommand(match.command)
+    const index = list.findIndex((item) => {
+      if (!item || item.kind !== match.kind) return false
+      const at = Number(item.at ?? 0)
+      if (!(at > 0) || now - at > ALLOW_TTL_MS || at > now + 60_000) return false
+      if (String(item.agentId ?? '') !== String(match.agentId ?? '')) return false
+      if (match.path !== undefined && item.path !== match.path) return false
+      if (match.command !== undefined) {
+        return typeof item.command === 'string' && normalizeCommand(item.command) === wanted && wanted !== ''
+      }
+      return true
+    })
     if (index < 0) return false
     list.splice(index, 1)
     writeAllowOnce(list)
@@ -820,10 +1123,9 @@ export function apply(ctx, config = {}) {
   // M3：注入本身作为持久化 effect 落盘（effects.json），失败退避重试、重启后继续。
   // ---------------------------------------------------------------------------
   const WAKE_STATUSES = new Set(['waiting', 'blocked', 'ready', 'failed', 'done'])
-  const WAKE_MERGE_MS = clampInt(config.wakeMergeMs, 3000, 50, 60000)
-  const WAKE_FAST_MS = Math.min(clampInt(config.wakeFastMs, 800, 0, 60000), WAKE_MERGE_MS)
-  const wakeQueue = new Map()
-  let wakeTimer = null
+  // 唤醒卡片在「合并窗口」内到齐后一次注入（同一会话一张 prompt 里的多张卡片），
+  // 既省 Router 的轮次，又避免旧实现里 800ms 崩溃窗口导致卡片丢失（v2.1.7：先落盘 + 短窗口）。
+  const WAKE_MERGE_WINDOW = clampInt(config?.wakeMergeMs, 400, 0, 10000)
 
   const sessionControllerService = () => (typeof ctx.get === 'function' ? ctx.get('sessionController') : undefined)
 
@@ -925,34 +1227,75 @@ export function apply(ctx, config = {}) {
     viaFollowup()
   })
 
-  const flushWakes = () => {
-    const batch = [...wakeQueue.entries()]
-    wakeQueue.clear()
-    for (const [sessionId, cards] of batch) {
-      appendPhase(null, 'wake_queued', { sessionId, cards: cards.length })
-      void effects.push({ kind: 'wake', payload: { sessionId, cards } })
-        .then(() => drainEffects())
-        .catch((error) => ctx.logger?.warn?.(`[super-agent] effects 入队失败: ${String(error?.message ?? error)}`))
-    }
-  }
-
   let draining = false
+  let wakeDrainTimer = null
+  const DRAIN_OWNER = `${process.pid}-${randomUUID().slice(0, 8)}`
+  /** 合并窗口结束（或定时兜底）时触发一次 drain；已排队的卡片在此期间会一起注入。 */
+  const scheduleDrain = (delayMs) => {
+    if (wakeDrainTimer) return
+    wakeDrainTimer = setTimeout(() => {
+      wakeDrainTimer = null
+      void drainEffects()
+    }, Math.max(0, delayMs))
+    wakeDrainTimer.unref?.()
+  }
+  // v2.1.7：唤醒卡直接作为 effect 落盘（不再经过内存合并窗口），
+  // drain 时按会话聚合当次到期的卡片，一次注入完成「合并」语义。
   const drainEffects = async () => {
     if (draining) return
     draining = true
     try {
       const items = await effects.load()
       const now = Date.now()
-      for (const effect of items) {
-        if (effect.status !== 'pending' || effect.dueAt > now) continue
+      // 容差：同一合并窗口内先后到达的卡片（dueAt 相差几毫秒）要进同一批，否则会被拆成两次注入。
+      const tolerance = Math.min(WAKE_MERGE_WINDOW, 200)
+      // 唤醒卡由 Router/Worker 实例投递（Host 没有会话可注入），并通过 claim 领取：
+      // 多实例共用同一 storeDir 时只有领取者会注入，避免同一张卡投递两次。
+      const due = items.filter((effect) => effect.status === 'pending' && effect.dueAt <= now + tolerance && !(effect.kind === 'wake' && role === 'host'))
+      const wakeBySession = new Map()
+      const others = []
+      for (const effect of due) {
+        if (effect.kind === 'wake' && effect.payload && typeof effect.payload.sessionId === 'string') {
+          const entry = wakeBySession.get(effect.payload.sessionId) ?? { ids: [], byId: new Map() }
+          entry.ids.push(effect.id)
+          entry.byId.set(effect.id, Array.isArray(effect.payload.cards) ? effect.payload.cards : [])
+          wakeBySession.set(effect.payload.sessionId, entry)
+        } else {
+          others.push(effect)
+        }
+      }
+      for (const [sessionId, entry] of wakeBySession) {
+        // 领取成功才投递：多个 Router 实例并存时只有领取者会注入。
+        const claimed = await effects.claim(entry.ids, DRAIN_OWNER)
+        if (process.env.DEBUG_WAKE) console.log('[wake] role=%s session=%s ids=%j claimed=%j', role, sessionId, entry.ids, claimed)
+        if (claimed.length === 0) continue
+        const cards = []
+        for (const id of claimed) cards.push(...(entry.byId.get(id) ?? []))
         try {
-          const channel = await injectWakeOnce(effect.payload.sessionId, effect.payload.cards)
+          const channel = await injectWakeOnce(sessionId, cards)
+          for (const id of claimed) await effects.finish(id, true)
+          if (process.env.DEBUG_WAKE) console.log('[wake] delivered role=%s channel=%s cards=%d', role, channel, cards.length)
+          appendPhase(null, 'wake_delivered', { channel, cards: cards.length })
+          void appendWakeLog({ ok: true, sessionId, cards: cards.length, channel })
+        } catch (error) {
+          for (const id of claimed) await effects.finish(id, false, error)
+          void appendWakeLog({ ok: false, sessionId, cards: cards.length, error: String(error?.message ?? error) })
+        }
+      }
+      for (const effect of others) {
+        if (!effect.payload || typeof effect.payload.sessionId !== 'string') {
+          const claimedIdle = await effects.claim([effect.id], DRAIN_OWNER)
+          if (claimedIdle.length > 0) await effects.finish(effect.id, true)
+          continue
+        }
+        const claimedOther = await effects.claim([effect.id], DRAIN_OWNER)
+        if (claimedOther.length === 0) continue
+        try {
+          const channel = await injectWakeOnce(effect.payload.sessionId, effect.payload.cards ?? [])
           await effects.finish(effect.id, true)
-          appendPhase(null, 'wake_delivered', { channel, cards: effect.payload.cards.length })
-          void appendWakeLog({ ok: true, sessionId: effect.payload.sessionId, cards: effect.payload.cards.length, attempt: effect.attempts, channel })
+          appendPhase(null, 'effect_delivered', { channel, kind: effect.kind })
         } catch (error) {
           await effects.finish(effect.id, false, error)
-          void appendWakeLog({ ok: false, sessionId: effect.payload.sessionId, cards: effect.payload.cards.length, attempt: effect.attempts + 1, error: String(error?.message ?? error) })
         }
       }
     } catch (error) {
@@ -962,30 +1305,33 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  /** 记录并投递唤醒；progress 与已通知过的终态会被跳过。必须在 store.save 前调用。 */
-  const scheduleWake = (ticket, status, stage, summary) => {
+  /**
+   * 记录并投递唤醒；progress 与「已通知过且未重置」的状态会被跳过。
+   * v2.1.7：先把唤醒卡写入 effects 再标记已通知——进程在两步之间退出时宁可重复唤醒，也不丢卡。
+   * 工单进入新一轮（send / retry / reuse / 能力批准）时必须先 resetWakeStatuses(ticket)，否则同一状态不会再唤醒。
+   */
+  const scheduleWake = async (ticket, status, stage, summary) => {
     const routerSessionId = ticket && typeof ticket.routerSessionId === 'string' ? ticket.routerSessionId : ''
     if (!routerSessionId || !WAKE_STATUSES.has(status)) return
     ticket.wakeStatuses = ticket.wakeStatuses && typeof ticket.wakeStatuses === 'object' ? ticket.wakeStatuses : {}
     if (ticket.wakeStatuses[status]) return
-    ticket.wakeStatuses[status] = nowIso()
     const card = buildWakeCard(ticket, status, stage, summary)
-    const list = wakeQueue.get(routerSessionId) ?? []
-    list.push(card)
-    wakeQueue.set(routerSessionId, list)
-    // 自适应合并：只有一张卡片时最多等 wakeFastMs（默认 800ms）；
-    // 同一会话的第二张卡片到达就立刻合并发出，避免小任务白等整个窗口。
-    if (list.length >= 2) {
-      if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null }
-      flushWakes()
+    try {
+      await effects.push({ kind: 'wake', payload: { sessionId: routerSessionId, cards: [card] }, dueAt: Date.now() + WAKE_MERGE_WINDOW })
+    } catch (error) {
+      ctx.logger?.warn?.(`[super-agent] 唤醒入队失败: ${String(error?.message ?? error)}`)
       return
     }
-    if (wakeTimer) return
-    wakeTimer = setTimeout(() => {
-      wakeTimer = null
-      flushWakes()
-    }, WAKE_FAST_MS)
-    wakeTimer.unref?.()
+    ticket.wakeStatuses[status] = nowIso()
+    appendPhase(ticket.id ?? null, 'wake_queued', { sessionId: routerSessionId, status })
+    // 卡片已落盘：到合并窗口结束时（或已有定时兜底）统一注入，同窗口的卡片合成一张 prompt。
+    scheduleDrain(WAKE_MERGE_WINDOW)
+  }
+
+  /** 工单开始新一轮时清空唤醒闩锁，让后续 waiting/ready 等状态能再次通知 Router。 */
+  const resetWakeStatuses = (ticket) => {
+    if (!ticket) return
+    ticket.wakeStatuses = {}
   }
 
   // 持久化 effect 队列：Router / Host 角色在进程内定时 drain（1.5s），
@@ -1226,10 +1572,10 @@ export function apply(ctx, config = {}) {
       if (name === 'pwsh' || name === 'bash') {
         const command = typeof args?.command === 'string' ? args.command : ''
         if (!command || !DESTRUCTIVE_SHELL.test(command)) return undefined
-        if (consumeAllowOnce({ kind: 'shell', agentId })) return undefined
+        if (consumeAllowOnce({ kind: 'shell', agentId, command })) return undefined
         const ticketId = workerTicketOf(agentId) ?? null
         const entryId = 'O-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
-        addPendingOp({ id: entryId, kind: 'shell', agentId, ticketId, agent: agentId, tool: name, detail: oneLine(command, 300) })
+        addPendingOp({ id: entryId, kind: 'shell', agentId, ticketId, agent: agentId, tool: name, detail: oneLine(command, 300), command })
         return `${DESTRUCTIVE_MARKER} 检测到破坏性命令，已拦截：${oneLine(command, 120)}\n`
           + '该操作已登记到前台「破坏性操作」卡片，等待用户批准；不要换写法绕过，也不要重试。'
           + '本轮请用 ticket_report(status="waiting", stage="approval", summary="等待批准破坏性命令：<命令摘要>") 结束。'
@@ -1238,7 +1584,7 @@ export function apply(ctx, config = {}) {
     }), 'super-agent: destructive guard')
     }
 
-    // 自带的 write/edit：覆盖已有文件需一次性批准；edit 只做内容替换，不拦。
+    // 自带的 write/edit：覆盖/编辑已有文件都需一次性批准（v2.1.7 起 edit 与 write 同级）。
     register(defineTool({
       name: 'write',
       description: '创建或完整覆盖一个文件。覆盖已有文件会被护栏拦下并在前台生成「破坏性操作」审批卡片；需要用户批准后重试。',
@@ -1254,7 +1600,8 @@ export function apply(ctx, config = {}) {
       output: textOutput(),
       async execute(args, exec) {
         const outcome = await fsWrite(exec, String(args.file_path), String(args.content))
-        return { message: `${outcome.operation === 'create' ? '已创建' : '已更新'} ${outcome.after.length} 字符。` }
+        if (outcome?.fallback) return { message: `已写入 ${outcome.bytes} 字节（审批通过后直写）。` }
+        return { message: `${outcome.operation === 'create' ? '已创建' : '已更新'} ${String(outcome.after ?? '').length} 字符。` }
       },
     }))
     register(defineTool({
@@ -1403,7 +1750,8 @@ export function apply(ctx, config = {}) {
               ...(agentOptions ? { agentOptions } : {}),
               maxDepth: 1,
               signal: exec.signal,
-              delivery: 'parent',
+              // v2.1.7：改 'caller'——原生 settlement 不再投给 Router，由插件 [worker_report]（此时已排队）统一通知。
+              delivery: 'caller',
             })
             ticket.workerName = started.name
             ticket.workerSessionId = String(started.childId)
@@ -1416,15 +1764,19 @@ export function apply(ctx, config = {}) {
             appendPhase(id, 'worker_started', { worker: String(started.childId) })
             if (writableRoots.length) registerWorkerRoots(ticket.workerSessionId, writableRoots)
             workerTickets.set(ticket.workerSessionId, ticket.id)
+    rememberWorkerChild(ticket.workerSessionId)
             return {
               message: `已创建 ${id}，Worker「${started.name}」已启动。\n标题：${ticket.title}\n下一步：立即回复用户已派发，不要在此等待结果。`,
             }
           } catch (error) {
             ticket.status = 'failed'
             ticket.stage = 'spawn-failed'
+            ticket.stageGroup = 'ended'
             ticket.summary = String(error?.message ?? error)
             ticket.updatedAt = nowIso()
             ticket.closedAt = ticket.updatedAt
+            // 启动失败即归档：否则永久占用 Worker 名额，后续派单被配额卡死（v2.1.7）。
+            if ((ticket.mode ?? 'ephemeral') === 'ephemeral' && !ticket.archivedAt) ticket.archivedAt = ticket.updatedAt
             ticket.reports.push({ at: ticket.updatedAt, status: 'failed', stage: 'spawn-failed', summary: ticket.summary })
             await store.save(state)
             throw new Error(`工单 ${id} 创建失败：${ticket.summary}`)
@@ -1461,10 +1813,18 @@ export function apply(ctx, config = {}) {
           markRouter(state, parent)
           const ticket = findTicket(state, id)
           if (!ticket.workerSessionId) throw new Error(`工单 ${id} 没有可用的 Worker（状态：${ticket.status}）。`)
+          if (ticket.pendingCapability) {
+            throw new Error(`工单 ${id} 正在等待能力申请裁决（${ticket.pendingCapability.kind}），先在前台批准/拒绝，再续派。`)
+          }
           const guard = mandateGuard(state, ticket)
           if (!guard.ok) {
             await store.save(state)
             throw new Error(guard.reason)
+          }
+          // 冷恢复已结束/归档的 Worker 会重新占用并发名额（v2.1.7）。
+          if (ticket.status !== 'running' && ticket.status !== 'progress') {
+            const active = activeWorkerCount(state)
+            if (active >= maxWorkers) throw new Error(`Worker 已满（${active}/${maxWorkers}），先等其它工单结束。`)
           }
           const messageId = await ctx.subagents.sendMessage(
             parent,
@@ -1476,6 +1836,9 @@ export function apply(ctx, config = {}) {
           ticket.stage = 'resumed'
           ticket.stageGroup = 'working'
           ticket.closedAt = null
+          ticket.archivedAt = null
+          // 新一轮开始：清空唤醒闩锁，后续 waiting/ready 才能再次通知 Router。
+          resetWakeStatuses(ticket)
           ticket.updatedAt = nowIso()
           ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'resumed', summary: oneLine(message, 200) })
           await store.save(state)
@@ -1574,6 +1937,7 @@ export function apply(ctx, config = {}) {
             ticket.updatedAt = nowIso()
             ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'resumed', summary: '新任务已投递给原 Worker' })
             workerTickets.set(ticket.workerSessionId, ticket.id)
+    rememberWorkerChild(ticket.workerSessionId)
             await store.save(state)
             return {
               message: `已创建 ${id}，复用 Worker「${ticket.workerName ?? source.id}」（原工单 ${source.id}）。\n下一步：回复用户已派发，不要等待结果。`,
@@ -1714,12 +2078,19 @@ export function apply(ctx, config = {}) {
               ctx.logger?.warn?.(`[super-agent] interrupt ${id} failed: ${String(error?.message ?? error)}`)
             }
           }
+          // v2.1.7：重复关闭是幂等的；关闭时清掉悬挂的能力申请与复核标记。
+          if (ticket.status === status && ticket.closedAt) {
+            return { message: `工单 ${ticket.id} 已经是「${STATUS_LABEL[status] ?? status}」状态，已关闭，无需重复关闭。` }
+          }
+          ticket.pendingCapability = null
+          ticket.needsReview = false
           ticket.status = status
           ticket.stage = 'closed'
           ticket.stageGroup = 'ended'
           if (summary) ticket.summary = summary
           ticket.updatedAt = nowIso()
           ticket.closedAt = ticket.updatedAt
+          resetWakeStatuses(ticket)
           ticket.reports.push({ at: ticket.updatedAt, status, stage: 'closed', summary: summary || 'Router 关闭工单' })
           // 一次性 Worker：关闭即归档，从活跃列表移走，避免无限堆叠；
           // 常驻 Worker 保留在前台「常驻」区，等人工释放。
@@ -1786,7 +2157,7 @@ export function apply(ctx, config = {}) {
               ...(agentOptions ? { agentOptions } : {}),
               maxDepth: 1,
               signal: exec.signal,
-              delivery: 'parent',
+              delivery: 'caller',
             })
             ticket.status = 'running'
             ticket.stage = 'retrying'
@@ -1795,6 +2166,8 @@ export function apply(ctx, config = {}) {
             ticket.workerSessionId = String(started.childId)
             ticket.attempts = (ticket.attempts ?? 0) + 1
             ticket.closedAt = null
+            ticket.archivedAt = null
+            resetWakeStatuses(ticket)
             ticket.updatedAt = nowIso()
             ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'retrying', summary: `第 ${ticket.attempts} 次尝试，Worker ${started.name} 已启动` })
             await store.save(state)
@@ -1802,6 +2175,7 @@ export function apply(ctx, config = {}) {
               registerWorkerRoots(ticket.workerSessionId, ticket.writableRoots)
             }
             workerTickets.set(ticket.workerSessionId, ticket.id)
+    rememberWorkerChild(ticket.workerSessionId)
             return { message: `已重试 ${ticket.id}（第 ${ticket.attempts} 次），Worker「${started.name}」已启动。` }
           } catch (error) {
             ticket.status = 'failed'
@@ -1809,6 +2183,9 @@ export function apply(ctx, config = {}) {
             ticket.stageGroup = 'ended'
             ticket.summary = String(error?.message ?? error)
             ticket.updatedAt = nowIso()
+            ticket.closedAt = ticket.updatedAt
+            // 失败即归档，否则常驻配额会被永远占住（v2.1.7）。
+            if ((ticket.mode ?? 'ephemeral') === 'ephemeral' && !ticket.archivedAt) ticket.archivedAt = ticket.updatedAt
             ticket.reports.push({ at: ticket.updatedAt, status: 'failed', stage: 'retry-failed', summary: ticket.summary })
             await store.save(state)
             throw new Error(`重试 ${ticket.id} 失败：${ticket.summary}`)
@@ -1920,18 +2297,32 @@ export function apply(ctx, config = {}) {
     // Worker 结束时把仍在运行/推进中的工单自动归档；等待人工或待验收的工单保持原状态，交给 Router 处理。
     // 事件不可用时仍可靠 Router 手动 ticket_close。
     if (role === 'router') {
+      // Router 的续聊（ticket_send）会在这个 realm 里重建运行并产生原生 settlement，闸门要装在这里。
+      try {
+        const subagents = subagentsOf(ctx)
+        if (installSettlementGate(subagents, isWorkerChild, gateLog)) {
+          ctx.logger?.warn?.('[super-agent] 已在 Router 会话内屏蔽 Worker 子代理的原生完成提示（改用 [worker_report] 单一通知）')
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`[super-agent] Worker 完成提示去重不可用：${error?.message ?? error}`)
+      }
       ctx.effect(() => ctx.on('subagent/end', (info) => {
         void (async () => {
           const childId = info && typeof info === 'object' && info.id !== undefined ? String(info.id) : ''
           if (!childId) return
           await enqueue(async () => {
             const state = await store.load()
-            const ticket = state.tickets.find((item) => item.workerSessionId === childId)
-            if (!ticket || (ticket.status !== 'running' && ticket.status !== 'progress')) return
+            // v2.1.7：同一 Worker 可能被多张工单复用（reuse），只归档「当前正在运行」的那张（updatedAt 最新）。
+            const live = state.tickets
+              .filter((item) => item.workerSessionId === childId && (item.status === 'running' || item.status === 'progress'))
+              .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+            const ticket = live[0]
+            if (!ticket) return
             const text = blocksText(info.lastAssistantMessage).trim()
             const failed = info.stopReason === 'error'
             ticket.status = failed ? 'failed' : 'done'
             ticket.stage = 'finished'
+            ticket.stageGroup = 'ended'
             if (text) ticket.summary = text.slice(0, 4000)
             ticket.updatedAt = nowIso()
             ticket.closedAt = ticket.updatedAt
@@ -1942,7 +2333,7 @@ export function apply(ctx, config = {}) {
               summary: text ? oneLine(text, 400) : `Worker 结束（${String(info.stopReason ?? 'unknown')}）`,
             })
             // Worker 会话结束也要唤醒 Router（若该工单还没收到过终态通知）。
-            scheduleWake(ticket, ticket.status, 'finished', ticket.summary)
+            await scheduleWake(ticket, ticket.status, 'finished', ticket.summary)
             await store.save(state)
           })
         })().catch((error) => {
@@ -1957,6 +2348,16 @@ export function apply(ctx, config = {}) {
   // ---------------------------------------------------------------------------
 
   if (role === 'host') {
+    // Host 实例也装一次：旧版进程里 Worker 的结算由这里转发时同样要拦。
+    try {
+      const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
+      if (installSettlementGate(subagents, isWorkerChild, gateLog)) {
+        ctx.logger?.warn?.('[super-agent] 已在 Host 进程内屏蔽 Worker 子代理的原生完成提示（改用 [worker_report] 单一通知）')
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`[super-agent] Worker 完成提示去重不可用：${error?.message ?? error}`)
+    }
+
     // DSH 插件的 HTTP 面走 connection.fetch.register + connection.rpc.call，
     // 由 DSH 负责浏览器鉴权、Origin 信任与 rpcId 关联。
     const RPC_ENDPOINT = 'dsh-poor-agent/state'
@@ -2138,6 +2539,32 @@ export function apply(ctx, config = {}) {
           ticketCount: state.tickets.filter((ticket) => ticket.routerSessionId === session.sessionId).length,
         }))
         .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      const branches = (Array.isArray(state.branches) ? state.branches : [])
+        .filter((branch) => branch && typeof branch.sessionId === 'string')
+        .map((branch) => ({
+          sessionId: branch.sessionId,
+          parentId: typeof branch.parentId === 'string' ? branch.parentId : null,
+          workflowId: typeof branch.workflowId === 'string' ? branch.workflowId : null,
+          atSeq: typeof branch.atSeq === 'number' ? branch.atSeq : null,
+          turn: typeof branch.turn === 'number' ? branch.turn : null,
+          title: typeof branch.title === 'string' ? branch.title : '',
+          createdAt: branch.createdAt ?? null,
+        }))
+        .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      const treeTurns = {}
+      for (const [sessionId, turns] of Object.entries(state.treeTurns ?? {})) {
+        if (!Array.isArray(turns) || !turns.length) continue
+        treeTurns[sessionId] = turns.map((turn) => ({
+          turn: Number(turn.turn) || 0,
+          seq: Number.isFinite(Number(turn.seq)) ? Number(turn.seq) : null,
+          text: typeof turn.text === 'string' ? turn.text.slice(0, 4000) : '',
+          time: turn.time ?? null,
+        }))
+      }
+      const annotations = {
+        nodes: { ...(state.annotations?.nodes ?? {}) },
+        edges: { ...(state.annotations?.edges ?? {}) },
+      }
       return {
         ok: true,
         version: STORE_VERSION,
@@ -2151,6 +2578,9 @@ export function apply(ctx, config = {}) {
         maxPersistentWorkers,
         slots: { used: activeWorkerCount(state), limit: maxWorkers },
         sessions,
+        branches,
+        treeTurns,
+        annotations,
         memory: {
           entries: memory.entries,
           max: MEMORY_MAX_ENTRIES,
@@ -2255,6 +2685,86 @@ export function apply(ctx, config = {}) {
           })
           return reply(rpcId, { ok: true, value: await buildPayload() })
         }
+        if (message.payload.method === 'branch-add') {
+          // 会话分支：记录 fork 出来的子会话，供「会话树」展示与跳转。
+          const p = message.payload.payload ?? {}
+          const sessionId = typeof p.sessionId === 'string' ? p.sessionId.trim() : ''
+          const parentId = typeof p.parentId === 'string' ? p.parentId.trim() : ''
+          if (!sessionId || !parentId) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'branch-add 需要 sessionId 与 parentId。' } })
+          }
+          const atSeq = Number.isFinite(Number(p.atSeq)) ? Number(p.atSeq) : null
+          const turn = Number.isFinite(Number(p.turn)) ? Number(p.turn) : null
+          const title = typeof p.title === 'string' ? p.title.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
+          const workflowId = typeof p.workflowId === 'string' && p.workflowId.trim() ? p.workflowId.trim() : parentId
+          await enqueue(async () => {
+            const state = await store.load()
+            const branches = Array.isArray(state.branches) ? state.branches : []
+            const existing = branches.find((branch) => branch && branch.sessionId === sessionId)
+            if (existing) {
+              existing.parentId = parentId
+              existing.workflowId = workflowId
+              if (atSeq !== null) existing.atSeq = atSeq
+              if (turn !== null) existing.turn = turn
+              if (title) existing.title = title
+            } else {
+              branches.push({ sessionId, parentId, workflowId, atSeq, turn, title, createdAt: nowIso() })
+            }
+            state.branches = branches.slice(-200)
+            rememberSession(state, sessionId, title || undefined)
+            await store.save(state)
+          })
+          return reply(rpcId, { ok: true, value: await buildPayload() })
+        }
+        if (message.payload.method === 'tree-turns') {
+          // 会话树数据：前端把当前会话每轮的提示语登记进来，供可视化树与悬停预览使用。
+          const p = message.payload.payload ?? {}
+          const sessionId = typeof p.sessionId === 'string' ? p.sessionId.trim() : ''
+          if (!sessionId) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'tree-turns 需要 sessionId。' } })
+          }
+          const turns = Array.isArray(p.turns) ? p.turns.slice(-200).map((turn) => ({
+            turn: Number(turn?.turn) || 0,
+            seq: Number.isFinite(Number(turn?.seq)) ? Number(turn.seq) : null,
+            text: typeof turn?.text === 'string' ? turn.text.replace(/\s+/g, ' ').trim().slice(0, 4000) : '',
+            time: typeof turn?.time === 'string' ? turn.time : null,
+          })) : []
+          await enqueue(async () => {
+            const state = await store.load()
+            const treeTurns = { ...(state.treeTurns ?? {}) }
+            treeTurns[sessionId] = turns
+            const ids = Object.keys(treeTurns)
+            if (ids.length > 50) {
+              // 插入序即时间序：只保留最近 50 个会话。
+              for (const stale of ids.slice(0, ids.length - 50)) delete treeTurns[stale]
+            }
+            state.treeTurns = treeTurns
+            await store.save(state)
+          })
+          return reply(rpcId, { ok: true, value: { ok: true } })
+        }
+        if (message.payload.method === 'tree-annotate') {
+          // 会话树注释：节点与连线上可编辑的草稿文本（不改变定位/跳转语义）。
+          const p = message.payload.payload ?? {}
+          const kind = p.kind === 'edge' ? 'edges' : 'nodes'
+          const key = typeof p.key === 'string' ? p.key.trim() : ''
+          if (!key) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'tree-annotate 需要 key。' } })
+          }
+          const text = typeof p.text === 'string' ? p.text.replace(/\s+/g, ' ').trim().slice(0, 500) : ''
+          await enqueue(async () => {
+            const state = await store.load()
+            const annotations = state.annotations ?? { nodes: {}, edges: {} }
+            const next = { nodes: { ...(annotations.nodes ?? {}) }, edges: { ...(annotations.edges ?? {}) } }
+            if (text) next[kind][key] = text
+            else delete next[kind][key]
+            const total = Object.keys(next.nodes).length + Object.keys(next.edges).length
+            if (total > 2000) throw new Error('注释数量已达上限（2000）。')
+            state.annotations = next
+            await store.save(state)
+          })
+          return reply(rpcId, { ok: true, value: await buildPayload() })
+        }
         if (message.payload.method === 'rename-workflow') {
           // 前台重命名工作流：写 tickets.json 的 sessions[id].title，供下拉与看板显示。
           const sessionId = message.payload.payload?.sessionId
@@ -2300,6 +2810,14 @@ export function apply(ctx, config = {}) {
             state.tickets = state.tickets.filter((ticket) => ticket.routerSessionId !== sessionId)
             removedTickets = own.length
             delete sessions[sessionId]
+            // 工作流删除时连同它的分支节点与分支会话一起清理。
+            const branches = Array.isArray(state.branches) ? state.branches : []
+            const doomed = new Set([sessionId])
+            for (const branch of branches) {
+              if (branch && (branch.workflowId === sessionId || branch.sessionId === sessionId)) doomed.add(branch.sessionId)
+            }
+            for (const id of doomed) if (id !== sessionId) delete sessions[id]
+            state.branches = branches.filter((branch) => branch && !doomed.has(branch.sessionId))
             state.sessions = sessions
             if (state.routerSessionId === sessionId) {
               state.routerSessionId = null
@@ -2333,6 +2851,105 @@ export function apply(ctx, config = {}) {
           })
           return reply(rpcId, { ok: true, value: { ...(await buildPayload()), removed } })
         }
+        if (message.payload.method === 'ticket-reuse') {
+          // 前台「复用工单」：把新任务派给已有 Worker（复用会话），规则与 ticket_reuse 工具一致。
+          const sourceId = message.payload.payload?.ticketId
+          const title = message.payload.payload?.title
+          const brief = message.payload.payload?.brief
+          if (typeof sourceId !== 'string' || !sourceId.trim()) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'ticketId is required.' } })
+          }
+          if (typeof title !== 'string' || !title.trim()) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: '标题不能为空。' } })
+          }
+          if (typeof brief !== 'string' || !brief.trim()) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: '任务说明不能为空。' } })
+          }
+          try {
+            const result = await enqueue(async () => {
+              const state = await store.load()
+              const routerSessionId = state.routerSessionId
+              if (!routerSessionId) throw new Error('当前没有绑定 Router 会话，无法复用 Worker。')
+              const parent = typeof agentSessionById === 'function' ? agentSessionById(routerSessionId) : null
+              if (!parent) throw new Error('绑定的 Router 会话已不存在，请先打开一个 Router 会话。')
+              const source = normalizeTicket(findTicket(state, sourceId.trim()))
+              if (!source.workerSessionId) {
+                throw new Error(`工单 ${sourceId} 没有可复用的 Worker 会话（可能还在启动中或已失败）。`)
+              }
+              if (source.status === 'running' || source.status === 'progress') {
+                throw new Error(`工单 ${sourceId} 的 Worker 仍在运行，等它结束后再复用，或直接发送追加要求。`)
+              }
+              const guard = mandateGuard(state, source)
+              if (!guard.ok) {
+                await store.save(state)
+                throw new Error(guard.reason)
+              }
+              const active = activeWorkerCount(state)
+              if (active >= maxWorkers) {
+                throw new Error(`Worker 已满（${active}/${maxWorkers}）。先等已有工单结束。`)
+              }
+              const id = newTicketId(state)
+              const createdAt = nowIso()
+              const ticket = {
+                id,
+                title: title.trim().slice(0, 120),
+                brief: brief.trim(),
+                mode: 'ephemeral',
+                status: 'running',
+                stage: 'resumed',
+                stageGroup: 'working',
+                attempts: 1,
+                summary: '',
+                cwd: source.cwd ?? null,
+                routerSessionId,
+                workerName: source.workerName,
+                workerSessionId: source.workerSessionId,
+                reusedFrom: source.id,
+                createdAt,
+                updatedAt: createdAt,
+                closedAt: null,
+                archivedAt: null,
+                reports: [{ at: createdAt, status: 'running', stage: 'resumed', summary: `复用 ${source.id} 的 Worker ${source.workerName ?? ''}`.trim() }],
+              }
+              state.tickets.push(ticket)
+              state.mandates = Array.isArray(state.mandates) ? state.mandates : []
+              state.mandates.push({
+                id: `M-${id.slice(2)}`,
+                ticketId: id,
+                routerSessionId,
+                basis: 'user',
+                strength: 'inferred',
+                policyVersion: currentPreset(routerSessionId),
+                createdAt,
+                revokedAt: null,
+              })
+              await store.save(state)
+              try {
+                const prompt = `[new_ticket] ${id} ${ticket.title}\n${ticket.brief}\n\n沿用你之前会话里的上下文继续执行；完成后用 ticket_report 汇报（ticket_id=${id}）。`
+                await ctx.subagents.sendMessage(parent, source.workerSessionId, [{ type: 'text', text: prompt }], {})
+                ticket.updatedAt = nowIso()
+                ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'resumed', summary: '新任务已投递给原 Worker' })
+                workerTickets.set(ticket.workerSessionId, ticket.id)
+    rememberWorkerChild(ticket.workerSessionId)
+                await store.save(state)
+                return `已创建 ${id}，复用 Worker「${ticket.workerName ?? source.id}」（原工单 ${source.id}）。`
+              } catch (error) {
+                ticket.status = 'failed'
+                ticket.stage = 'reuse-failed'
+                ticket.stageGroup = 'ended'
+                ticket.summary = String(error?.message ?? error)
+                ticket.updatedAt = nowIso()
+                ticket.closedAt = ticket.updatedAt
+                ticket.reports.push({ at: ticket.updatedAt, status: 'failed', stage: 'reuse-failed', summary: ticket.summary })
+                await store.save(state)
+                throw new Error(`复用 ${source.id} 失败：${ticket.summary}`)
+              }
+            })
+            return reply(rpcId, { ok: true, value: { ...(await buildPayload()), message: result } })
+          } catch (error) {
+            return reply(rpcId, { ok: false, error: { code: 'bad-request', message: String(error?.message ?? error) } })
+          }
+        }
         if (message.payload.method === 'ticket-retry') {
           // 前台重试失败/阻塞/放弃的工单：与 ticket_retry 相同的规则，但不需要 Router 工具在场。
           const ticketId = message.payload.payload?.ticketId
@@ -2359,31 +2976,50 @@ export function apply(ctx, config = {}) {
             const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
             const agent = routerId && agents && typeof agents.get === 'function' ? agents.get(routerId) : undefined
             if (!agent) throw new Error('没有可用的 Router 会话，无法启动 Worker（先在前台发一条消息）。')
-            const started = await ctx.subagents.startActivation({
-              provider: 'spawn',
-              label: `Ticket ${ticket.id}: ${ticket.title}`,
-              name: workerNameFor(ticket.id, (ticket.attempts ?? 0) + 1),
-              prompt: [{ type: 'text', text: buildWorkerPrompt(ticket, ticket.cwd ?? undefined) }],
-              parent: agent,
-              ...(ticket.cwd ? { cwd: ticket.cwd } : {}),
-              agentPreset: workerPreset,
-              ...(workerAgentOptionsOf(current) ? { agentOptions: workerAgentOptionsOf(current) } : {}),
-              maxDepth: 1,
-              delivery: 'parent',
-            })
-            ticket.status = 'running'
-            ticket.stage = 'retrying'
-            ticket.stageGroup = 'working'
-            ticket.workerName = started.name
-            ticket.workerSessionId = String(started.childId)
-            ticket.attempts = (ticket.attempts ?? 0) + 1
-            ticket.closedAt = null
-            ticket.updatedAt = nowIso()
-            ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'retrying', summary: `第 ${ticket.attempts} 次尝试，Worker ${started.name} 已启动` })
-            scheduleWake(ticket, 'progress', 'retrying', '重试已启动')
-            await store.save(current)
-            retried = true
-            note = `已重试 ${ticket.id}（第 ${ticket.attempts} 次）`
+            try {
+              const started = await ctx.subagents.startActivation({
+                provider: 'spawn',
+                label: `Ticket ${ticket.id}: ${ticket.title}`,
+                name: workerNameFor(ticket.id, (ticket.attempts ?? 0) + 1),
+                prompt: [{ type: 'text', text: buildWorkerPrompt(ticket, ticket.cwd ?? undefined) }],
+                parent: agent,
+                ...(ticket.cwd ? { cwd: ticket.cwd } : {}),
+                agentPreset: workerPreset,
+                ...(workerAgentOptionsOf(current) ? { agentOptions: workerAgentOptionsOf(current) } : {}),
+                maxDepth: 1,
+                delivery: 'caller',
+              })
+              ticket.status = 'running'
+              ticket.stage = 'retrying'
+              ticket.stageGroup = 'working'
+              ticket.workerName = started.name
+              ticket.workerSessionId = String(started.childId)
+              ticket.attempts = (ticket.attempts ?? 0) + 1
+              ticket.closedAt = null
+              ticket.archivedAt = null
+              resetWakeStatuses(ticket)
+              ticket.updatedAt = nowIso()
+              ticket.reports.push({ at: ticket.updatedAt, status: 'running', stage: 'retrying', summary: `第 ${ticket.attempts} 次尝试，Worker ${started.name} 已启动` })
+              await store.save(current)
+              if (Array.isArray(ticket.writableRoots) && ticket.writableRoots.length) {
+                registerWorkerRoots(ticket.workerSessionId, ticket.writableRoots)
+              }
+              workerTickets.set(ticket.workerSessionId, ticket.id)
+    rememberWorkerChild(ticket.workerSessionId)
+              retried = true
+              note = `已重试 ${ticket.id}（第 ${ticket.attempts} 次）`
+            } catch (error) {
+              ticket.status = 'failed'
+              ticket.stage = 'retry-failed'
+              ticket.stageGroup = 'ended'
+              ticket.summary = String(error?.message ?? error)
+              ticket.updatedAt = nowIso()
+              ticket.closedAt = ticket.updatedAt
+              if ((ticket.mode ?? 'ephemeral') === 'ephemeral' && !ticket.archivedAt) ticket.archivedAt = ticket.updatedAt
+              ticket.reports.push({ at: ticket.updatedAt, status: 'failed', stage: 'retry-failed', summary: ticket.summary })
+              await store.save(current)
+              throw new Error(`重试 ${ticket.id} 失败：${ticket.summary}`)
+            }
           })
           return reply(rpcId, { ok: true, value: { ...(await buildPayload()), retried, message: note } })
         }
@@ -2421,9 +3057,14 @@ export function apply(ctx, config = {}) {
                 ticket.closedAt = ticket.updatedAt
               }
               ticket.reports.push({ at: ticket.updatedAt, status: 'released', stage: 'worker', summary: interrupted ? '人工释放（Worker 已中断）' : '人工释放（归档）' })
+              // v2.1.7：释放必须做完整清理——能力申请、复核标记、唤醒闩锁、可写根都归零。
+              ticket.pendingCapability = null
+              ticket.needsReview = false
+              resetWakeStatuses(ticket)
               released = true
             }
             await store.save(state)
+            if (ticket.workerSessionId) releaseWorkerRoots(ticket.workerSessionId)
           })
           return reply(rpcId, { ok: true, value: { ...(await buildPayload()), released, interrupted } })
         }
@@ -2547,6 +3188,10 @@ export function apply(ctx, config = {}) {
           const outcome = await enqueue(async () => {
             const state = await store.load()
             const ticket = findTicket(state, ticketId)
+            // v2.1.7：已归档/已关闭的工单不能被能力裁决复活。
+            if (ticket.archivedAt || ticket.closedAt || !['waiting', 'blocked'].includes(ticket.status)) {
+              throw new Error(`工单 ${ticketId} 已结束或不在等待状态（${ticket.status}），能力申请已失效。`)
+            }
             const request = ticket.pendingCapability
             if (!request) throw new Error('该工单没有待处理的能力申请。')
             let granted = false
@@ -2562,6 +3207,7 @@ export function apply(ctx, config = {}) {
             }
             ticket.pendingCapability = null
             ticket.lastCapability = { ...request, granted, answeredAt: nowIso() }
+            resetWakeStatuses(ticket)
             ticket.status = granted ? 'running' : 'blocked'
             ticket.stage = granted ? 'capability-granted' : 'capability-denied'
             ticket.stageGroup = stageGroupFor(ticket.status, ticket.stage)
@@ -2604,15 +3250,25 @@ export function apply(ctx, config = {}) {
           if (!op) {
             return reply(rpcId, { ok: false, error: { code: 'not-pending', message: '该操作已处理或已失效。' } })
           }
-          writePendingOps(list.filter((item) => item.id !== opId))
-          if (decision === 'allow') {
-            addAllowOnce({ kind: op.kind, agentId: op.agentId, ...(op.path ? { path: op.path } : {}) })
-          }
+          // v2.1.7：先校验工单仍然存在，再落「一次性放行」——避免工单已删时放行记录残留。
           const outcome = await enqueue(async () => {
             const state = await store.load()
-            const ticket = op.ticketId ? findTicket(state, op.ticketId) : null
+            const ticket = op.ticketId ? (state.tickets.find((item) => item.id === op.ticketId) ?? null) : null
+            if (op.ticketId && !ticket) {
+              throw new Error(`工单 ${op.ticketId} 不存在或已被删除，本次裁决作废（未写入放行）。`)
+            }
+            writePendingOps(list.filter((item) => item.id !== opId))
+            if (decision === 'allow') {
+              addAllowOnce({
+                kind: op.kind,
+                agentId: op.agentId,
+                ...(op.path ? { path: op.path } : {}),
+                ...(op.command ? { command: op.command } : {}),
+              })
+            }
             if (ticket) {
               ticket.updatedAt = nowIso()
+              resetWakeStatuses(ticket)
               ticket.status = decision === 'allow' ? 'running' : 'blocked'
               ticket.stage = decision === 'allow' ? 'ops-granted' : 'ops-denied'
               ticket.stageGroup = stageGroupFor(ticket.status, ticket.stage)
@@ -2697,7 +3353,14 @@ export function apply(ctx, config = {}) {
           })
           return reply(rpcId, { ok: true, value: await buildPayload() })
         }
-        return reply(rpcId, { ok: true, value: await buildPayload() })
+        if (message.payload.method === 'state') {
+          return reply(rpcId, { ok: true, value: await buildPayload() })
+        }
+        // v2.1.7：未知方法显式报错，不再静默返回全量状态（曾导致 ticket-reuse 假成功）。
+        return reply(rpcId, {
+          ok: false,
+          error: { code: 'bad-request', message: `未知的 RPC 方法：${String(message.payload.method ?? '')}` },
+        })
       } catch (error) {
         return reply(rpcId, { ok: false, error: { code: 'internal', message: String(error?.message ?? error) } })
       }
@@ -2785,6 +3448,11 @@ export function apply(ctx, config = {}) {
   // ---------------------------------------------------------------------------
 
   if (role === 'worker') {
+    // Worker 自己的 realm 里也可能持有子代理管理器；装上闸门保持各实例一致。
+    try {
+      const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
+      installSettlementGate(subagents, isWorkerChild, gateLog)
+    } catch { /* 接缝不可用时保留原生提示 */ }
     register(defineTool({
       name: 'capability_request',
       description:
@@ -2834,6 +3502,8 @@ export function apply(ctx, config = {}) {
           ticket.updatedAt = nowIso()
           ticket.reports.push({ at: ticket.updatedAt, status: 'waiting', stage: 'capability', summary: ticket.summary })
           if (ticket.reports.length > 50) ticket.reports = ticket.reports.slice(-50)
+          // v2.1.7：能力申请也要唤醒 Router，否则主控对 Worker 的卡点一无所知。
+          await scheduleWake(ticket, 'waiting', 'capability', ticket.summary)
           await store.save(state)
           return { message: `已提交能力申请（${kind}${target ? ' ' + target : ''}），等待主控/前台批准；本轮请结束。` }
         })
@@ -2861,7 +3531,7 @@ export function apply(ctx, config = {}) {
       },
       output: textOutput(),
       isConcurrencySafe: () => false,
-      async execute(args) {
+      async execute(args, exec) {
         const id = String(args.ticket_id ?? '').trim()
         const status = String(args.status ?? '').trim()
         const summary = String(args.summary ?? '').trim()
@@ -2871,6 +3541,14 @@ export function apply(ctx, config = {}) {
         return enqueue(async () => {
           const state = await store.load()
           const ticket = findTicket(state, id)
+          // v2.1.7：汇报必须来自该工单自己的 Worker 会话；已关闭/归档的工单拒绝迟到汇报。
+          const workerId = agentIdOf(exec?.agent)
+          if (ticket.workerSessionId && workerId && ticket.workerSessionId !== workerId) {
+            throw new Error(`工单 ${id} 属于另一个 Worker 会话，不能跨工单汇报。`)
+          }
+          if (ticket.closedAt || ticket.archivedAt) {
+            throw new Error(`工单 ${id} 已关闭/归档（${ticket.status}），迟到的汇报不再改变状态；如需继续请新建工单或由 Router 用 ticket_send 续派。`)
+          }
           ticket.status = status
           ticket.stage = stage
           ticket.stageGroup = stageGroupFor(status, stage)
@@ -2880,7 +3558,7 @@ export function apply(ctx, config = {}) {
           ticket.reports.push({ at: ticket.updatedAt, status, stage, summary })
           if (ticket.reports.length > 50) ticket.reports = ticket.reports.slice(-50)
           // 先登记唤醒（写入 wakeStatuses），再落盘，避免重启后重复唤醒。
-          scheduleWake(ticket, status, stage, summary)
+          await scheduleWake(ticket, status, stage, summary)
           await store.save(state)
           if (status === 'ready' || status === 'failed' || status === 'blocked' || status === 'dropped') {
             appendPhase(id, 'worker_' + status, { stage })

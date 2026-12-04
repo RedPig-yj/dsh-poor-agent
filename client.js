@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
         'chat.send': '发送',
         'chat.stop': '停止本轮',
         'chat.thinking': '思考中…',
+        'chat.thinkingToggle': '显示思考过程',
         'chat.thinkingHint': '显示/隐藏 Poor Agent 的思考过程',
         'chat.reasoning': '思考过程',
         'chat.you': '你',
@@ -38,6 +39,19 @@ window.__ModuleLoader__.load({
         'chat.staged': '待发送',
         'chat.retry': '重试',
         'chat.recreate': '新建工作流',
+        'chat.branch': '在新对话中分支',
+        'chat.branchUnavailable': '仅可从已完成轮次的最后一条消息分支',
+        'chat.branchFailed': '创建分支失败',
+        'tree.title': '会话树',
+        'tree.root': '当前工作流',
+        'tree.turns': '轮次',
+        'tree.branches': '分支会话',
+        'tree.empty': '暂无分支会话',
+        'tree.current': '当前',
+        'tree.close': '收起会话树',
+        'tree.annotate': '注释',
+        'tree.annotateHint': '单击节点跳转；右键节点或连线写注释。注释只作草稿，不影响定位。',
+        'tree.reset': '清除注释',
         'files.title': 'Poor Agent 交付的文件',
         'files.capsule': '交付文件',
         'files.close': '收起',
@@ -185,6 +199,11 @@ window.__ModuleLoader__.load({
         'status.done': '完成',
         'status.failed': '失败',
         'status.dropped': '放弃',
+        'status.review': '待复核',
+        'status.released': '已放行',
+        'status.revoked': '已撤销',
+        'status.reviewed': '已复核',
+        'status.pending': '待处理',
       },
       en: {
         title: 'Poor Agent',
@@ -192,6 +211,7 @@ window.__ModuleLoader__.load({
         'chat.send': 'Send',
         'chat.stop': 'Stop turn',
         'chat.thinking': 'Reasoning…',
+        'chat.thinkingToggle': 'Show thinking process',
         'chat.thinkingHint': 'Show or hide Poor Agent reasoning',
         'chat.reasoning': 'Reasoning',
         'chat.you': 'You',
@@ -208,6 +228,19 @@ window.__ModuleLoader__.load({
         'chat.fileOnly': 'Files only',
         'chat.staged': 'Pending',
         'chat.recreate': 'New workflow',
+        'chat.branch': 'Branch in new conversation',
+        'chat.branchUnavailable': 'Branch is available from a completed turn\'s last message only',
+        'chat.branchFailed': 'Failed to branch',
+        'tree.title': 'Session tree',
+        'tree.root': 'Current workflow',
+        'tree.turns': 'Turns',
+        'tree.branches': 'Branches',
+        'tree.empty': 'No branches yet',
+        'tree.current': 'current',
+        'tree.close': 'Close session tree',
+        'tree.annotate': 'Note',
+        'tree.annotateHint': 'Click a node to jump; right-click a node or line to write a note. Notes are drafts and never change where clicks jump to.',
+        'tree.reset': 'Clear notes',
         'files.title': 'Files delivered by Poor Agent',
         'files.capsule': 'Files',
         'files.close': 'Close',
@@ -356,26 +389,48 @@ window.__ModuleLoader__.load({
         'status.done': 'Done',
         'status.failed': 'Failed',
         'status.dropped': 'Dropped',
+        'status.review': 'Needs review',
+        'status.released': 'Released',
+        'status.revoked': 'Revoked',
+        'status.reviewed': 'Reviewed',
+        'status.pending': 'Pending',
       },
     }
 
-    const STATUS_TONE = {
-      running: 'var(--dsw-alias-state-info, #3b82f6)',
-      progress: 'var(--dsw-alias-state-info, #3b82f6)',
-      waiting: 'var(--dsw-alias-state-warning, #d97706)',
-      blocked: 'var(--dsw-alias-state-warning, #d97706)',
-      ready: 'var(--dsw-alias-state-success, #15803d)',
+    // 统一状态色：进行中蓝 / 已完成绿 / 已归档灰 / 报错失败红 / 待审批黄。
+    // 工单区、工作流统计、审批卡与能力申请卡全部从这里取色，避免两处口径漂移。
+    const DOT = {
+      active: 'var(--dsw-alias-state-info, #3b82f6)',
       done: 'var(--dsw-alias-state-success, #15803d)',
-      failed: 'var(--dsw-alias-state-danger, #b91c1c)',
-      dropped: 'var(--dsw-alias-label-secondary, #6b7280)',
+      archived: 'var(--dsw-alias-label-secondary, #6b7280)',
+      failed: 'var(--dsw-alias-state-danger, #dc2626)',
+      pending: 'var(--dsw-alias-state-warning, #d97706)',
+    }
+    const STATUS_TONE = {
+      running: DOT.active,
+      progress: DOT.active,
+      waiting: DOT.pending,
+      blocked: DOT.pending,
+      ready: DOT.done,
+      done: DOT.done,
+      failed: DOT.failed,
+      dropped: DOT.archived,
     }
     const STATUS_RANK = { running: 0, progress: 1, waiting: 2, blocked: 3, ready: 4, done: 5, failed: 6, dropped: 7 }
     const GROUP_TONE = {
-      queued: 'var(--dsw-alias-state-info, #3b82f6)',
-      working: 'var(--dsw-alias-state-info, #3b82f6)',
-      waiting: 'var(--dsw-alias-state-warning, #d97706)',
-      review: 'var(--dsw-alias-state-success, #15803d)',
-      ended: 'var(--dsw-alias-label-secondary, #6b7280)',
+      queued: DOT.active,
+      working: DOT.active,
+      waiting: DOT.pending,
+      review: DOT.done,
+      ended: DOT.archived,
+    }
+    function ticketDot(ticket) {
+      if (!ticket) return DOT.archived
+      if (ticket.status === 'failed') return DOT.failed
+      if (ticket.archivedAt) return DOT.archived
+      const byStatus = STATUS_TONE[ticket.status]
+      if (byStatus) return byStatus
+      return GROUP_TONE[ticket.stageGroup] ?? DOT.archived
     }
 
     function makeT(ctx) {
@@ -400,6 +455,15 @@ window.__ModuleLoader__.load({
       if (Number.isNaN(date.getTime())) return ''
       const pad = (n) => String(n).padStart(2, '0')
       return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    }
+
+    /** 年月日 + 时分：交付面板里文件需要完整日期。 */
+    function fmtDateTime(value) {
+      if (!value) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return ''
+      const pad = (n) => String(n).padStart(2, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
     }
 
     function blocksText(content) {
@@ -446,12 +510,13 @@ window.__ModuleLoader__.load({
         if (!entry || !entry.event) continue
         const event = entry.event
         const type = event.type
+        const seq = typeof event.seq === 'number' ? event.seq : undefined
         if (type === 'user/message') {
           if (event.data?.source?.kind !== 'user') continue
           const text = blocksText(event.data?.content)
           const names = filesOf(event.data?.content)
           const full = [text, ...names.map((name) => `📎 ${name}`)].filter(Boolean).join('\n')
-          if (full) rows.push({ kind: 'user', text: full, time: event.time })
+          if (full) rows.push({ kind: 'user', text: full, time: event.time, seq })
         } else if (type === 'assistant/message') {
           const content = event.data?.message?.content
           const text = Array.isArray(content)
@@ -462,7 +527,7 @@ window.__ModuleLoader__.load({
             ? content.filter((part) => (part?.type === 'reasoning' || part?.type === 'thinking') && typeof part.text === 'string')
               .map((part) => part.text).join('\n').trim()
             : ''
-          if (text || thinking) rows.push({ kind: 'assistant', text, thinking, time: event.time })
+          if (text || thinking) rows.push({ kind: 'assistant', text, thinking, time: event.time, seq })
         } else if (type === 'tool/call') {
           rows.push({
             kind: 'tool',
@@ -489,6 +554,13 @@ window.__ModuleLoader__.load({
       for (const row of rows) {
         if (row.kind === 'user') row.turn = turn++
       }
+      // 标记每轮最后一条 assistant 消息（已完成轮次的分支点）。
+      let tail = null
+      for (const row of rows) {
+        if (row.kind === 'user') { if (tail) tail.tail = true; tail = null; continue }
+        if (row.kind === 'assistant' && !row.live && typeof row.seq === 'number') tail = row
+      }
+      if (tail) tail.tail = true
       return rows.slice(-MAX_ROWS)
     }
 
@@ -518,11 +590,12 @@ window.__ModuleLoader__.load({
       return callRpc(ctx, 'state', {})
     }
 
-    async function bindRouter(ctx, sessionId) {
+    async function bindRouter(ctx, sessionId, options = {}) {
       const connection = (typeof ctx.get === 'function' ? ctx.get('connection') : undefined) ?? ctx.connection
       if (!connection || typeof connection.rpc?.call !== 'function') return
+      const title = typeof options?.title === 'string' && options.title.trim() ? options.title.trim() : undefined
       try {
-        await connection.rpc.call('/api', RPC_ENDPOINT, { method: 'bind', payload: { sessionId } })
+        await connection.rpc.call('/api', RPC_ENDPOINT, { method: 'bind', payload: { sessionId, ...(title ? { title } : {}) } })
       } catch { /* 绑定失败不阻断前台使用 */ }
     }
 
@@ -563,6 +636,35 @@ window.__ModuleLoader__.load({
     .sa-rail-preview { position:absolute; right:38px; width:min(280px,56vw); padding:8px 10px; border-radius:8px; background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#18181b); box-shadow:0 6px 24px rgba(0,0,0,.18); z-index:20; pointer-events:none; }
     .sa-rail-preview-prompt { font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .sa-rail-preview-response { margin-top:3px; font-size:11.5px; color:var(--dsw-alias-label-caption,#71717a); display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+    .sa-tree-capsule { display:inline-flex; align-items:center; gap:5px; height:26px; padding:0 8px; border:0; background:transparent; color:var(--dsw-alias-label-secondary,#6b7280); font-size:11.5px; cursor:pointer; border-radius:6px; }
+    .sa-tree-capsule:hover { color:var(--dsw-alias-label-primary,#18181b); background:var(--dsw-alias-bg-layer-2,#f4f4f5); }
+    .sa-tree-capsule svg { width:16px; height:16px; flex:none; }
+    .sa-tree-overlay { position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; background:rgba(15,23,42,.42); padding:24px; }
+    .sa-tree-card { width:min(880px,94vw); height:min(620px,86vh); display:flex; flex-direction:column; border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-border-l2,#e5e7eb); box-shadow:0 24px 64px rgba(0,0,0,.28); overflow:hidden; }
+    .sa-tree-head { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--dsw-alias-border-l2,#e5e7eb); font-size:13px; font-weight:600; }
+    .sa-tree-head .sa-tree-hint { font-size:11px; font-weight:400; color:var(--dsw-alias-label-tertiary,#9ca3af); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .sa-tree-close { border:0; background:transparent; color:var(--dsw-alias-label-tertiary,#9ca3af); cursor:pointer; font-size:16px; line-height:1; }
+    .sa-tree-body { position:relative; flex:1; min-height:0; overflow:auto; background:var(--dsw-alias-bg-layer-2,#fafafa); }
+    .sa-tree-svg { display:block; }
+    .sa-tree-svg .sa-tree-link { stroke:var(--dsw-alias-border-l4,#d4d4d8); stroke-width:1.4; fill:none; }
+    .sa-tree-svg .sa-tree-link.branch { stroke-dasharray:4 4; stroke:var(--dsw-alias-state-business-primary,#2563eb); opacity:.65; }
+    .sa-tree-svg .sa-tree-node { cursor:pointer; }
+    .sa-tree-svg .sa-tree-node circle { fill:var(--dsw-alias-bg-layer-1,#fff); stroke:var(--dsw-alias-label-tertiary,#9ca3af); stroke-width:1.5; transition:fill 120ms ease; }
+    .sa-tree-svg .sa-tree-node.on circle { fill:var(--dsw-alias-state-business-primary,#2563eb); stroke:var(--dsw-alias-state-business-primary,#2563eb); }
+    .sa-tree-svg .sa-tree-node.branch-root circle { stroke:var(--dsw-alias-state-business-primary,#2563eb); }
+    .sa-tree-svg .sa-tree-node:hover circle { fill:var(--dsw-alias-state-business-secondary,#dbeafe); }
+    .sa-tree-svg .sa-tree-label { font-size:10.5px; fill:var(--dsw-alias-label-secondary,#6b7280); pointer-events:none; user-select:none; }
+    .sa-tree-svg .sa-tree-note { font-size:10px; fill:#b45309; cursor:pointer; }
+    .sa-tree-svg .sa-tree-note-hit { fill:transparent; cursor:pointer; }
+    .sa-tree-tip { position:absolute; z-index:5; max-width:420px; padding:7px 9px; border-radius:8px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-border-l2,#e5e7eb); box-shadow:0 8px 24px rgba(0,0,0,.14); font-size:11.5px; color:var(--dsw-alias-label-primary,#18181b); pointer-events:none; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; text-align:left; }
+    .sa-tree-tip .sa-tree-tip-idx { color:var(--dsw-alias-label-tertiary,#9ca3af); margin-bottom:2px; }
+    .sa-tree-editor { position:absolute; z-index:6; display:flex; gap:6px; align-items:center; padding:6px; border-radius:8px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-state-business-primary,#2563eb); box-shadow:0 10px 28px rgba(0,0,0,.16); }
+    .sa-tree-editor input { width:200px; height:24px; border:0; outline:none; font-size:12px; background:transparent; color:var(--dsw-alias-label-primary,#18181b); }
+    .sa-tree-editor button { border:0; border-radius:5px; font-size:11px; padding:3px 8px; cursor:pointer; background:var(--dsw-alias-bg-layer-3,#e4e4e7); }
+    .sa-tree-editor button.primary { background:var(--dsw-alias-state-business-primary,#2563eb); color:#fff; }
+    .sa-branch { align-self:flex-start; margin-top:2px; border:0; background:transparent; color:var(--dsw-alias-label-tertiary,#9ca3af); font-size:10.5px; cursor:pointer; padding:1px 2px; }
+    .sa-branch:hover { color:var(--dsw-alias-state-business-primary,#2563eb); }
+    .sa-branch svg { width:11px; height:11px; vertical-align:-1.5px; }
       .sa-msg { display:flex; flex-direction:column; gap:5px; margin:0 0 18px; }
       .sa-msg.user { align-items:flex-end; }
       .sa-who { font-size:10.5px; letter-spacing:.02em; color:var(--dsw-alias-label-tertiary,#9ca3af); padding:0 2px; }
@@ -773,10 +875,10 @@ window.__ModuleLoader__.load({
 
     function StatDots({ stats }) {
       const parts = []
-      if (stats?.running) parts.push({ key: 'running', color: 'var(--dsw-alias-state-info,#3b82f6)', count: stats.running })
-      if (stats?.waiting) parts.push({ key: 'waiting', color: 'var(--dsw-alias-state-warning,#d97706)', count: stats.waiting })
-      if (stats?.done) parts.push({ key: 'done', color: 'var(--dsw-alias-state-success,#15803d)', count: stats.done })
-      if (stats?.failed) parts.push({ key: 'failed', color: 'var(--dsw-alias-state-danger,#dc2626)', count: stats.failed })
+      if (stats?.running) parts.push({ key: 'running', color: DOT.active, count: stats.running })
+      if (stats?.waiting) parts.push({ key: 'waiting', color: DOT.pending, count: stats.waiting })
+      if (stats?.done) parts.push({ key: 'done', color: DOT.done, count: stats.done })
+      if (stats?.failed) parts.push({ key: 'failed', color: DOT.failed, count: stats.failed })
       if (!parts.length) return h('span', { className: 'sa-wf-stats' }, `${stats?.total ?? 0}`)
       return h('span', { className: 'sa-wf-stat' }, parts.map((part) => h('span', {
         key: part.key,
@@ -792,9 +894,7 @@ window.__ModuleLoader__.load({
       const [reuseTitle, setReuseTitle] = useState('')
       const [reuseBrief, setReuseBrief] = useState('')
       const group = ticket.stageGroup || 'working'
-      const tone = ticket.status === 'failed'
-        ? 'var(--dsw-alias-state-danger,#dc2626)'
-        : GROUP_TONE[group] ?? 'var(--dsw-alias-label-secondary,#6b7280)'
+      const tone = ticketDot(ticket)
       const reports = Array.isArray(ticket.reports) ? ticket.reports.slice().reverse() : []
       const active = ticket.status === 'running' || ticket.status === 'progress'
       const canRetry = ['failed', 'blocked', 'dropped'].includes(ticket.status) && (ticket.attempts ?? 0) < 2
@@ -949,8 +1049,8 @@ window.__ModuleLoader__.load({
             ? h('div', null,
               h('div', { className: 'sa-meta' }, t('ticket.reports')),
               reports.slice(0, 6).map((report, index) => h('div', { className: 'sa-report', key: `${report.at ?? ''}-${index}` },
-                `[${t(`status.${report.status}`) || report.status}] ${report.stage ? `${report.stage} · ` : ''}${fmtTime(report.at)}`),
-                h('div', { className: 'sa-report', style: { borderLeft: 'none', paddingLeft: 0, marginTop: 0 } }, report.summary)))
+                `[${t(`status.${report.status}`) || report.status}] ${report.stage ? `${report.stage} · ` : ''}${fmtTime(report.at)}`,
+                h('div', { className: 'sa-report', style: { borderLeft: 'none', paddingLeft: 0, marginTop: 0 } }, report.summary))))
             : null)
         : null)
     }
@@ -1619,8 +1719,10 @@ window.__ModuleLoader__.load({
         : h('div', { className: 'sa-fileicon' }, fileIcon(kind)),
       h('div', { className: 'sa-filerow-main' },
         h('div', { className: 'sa-filename', title: delivery.path }, delivery.name),
-        h('div', { className: 'sa-filemeta' },
-          `${fmtTime(delivery.at)} · ${formatBytes(delivery.bytes)}${delivery.caption ? ` · ${delivery.caption}` : ''}`)),
+        (() => {
+          const meta = `${fmtDateTime(delivery.at)} · ${formatBytes(delivery.bytes)}${delivery.caption ? ` · ${delivery.caption}` : ''}`
+          return h('div', { className: 'sa-filemeta', title: meta }, meta)
+        })()),
       h('button', { className: 'sa-btn', onClick: (event) => { event.stopPropagation(); onOpen(delivery) } }, t('files.preview')),
       h('a', {
         className: 'sa-btn',
@@ -1714,6 +1816,281 @@ window.__ModuleLoader__.load({
         ))
     }
 
+    /** Poor Agent 图标（与插件 icon.svg 同形，去掉底色块）。 */
+    const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' },
+      h('circle', { cx: 32, cy: 18, r: 7, fill: 'currentColor' }),
+      h('circle', { cx: 18, cy: 44, r: 6, fill: 'currentColor', opacity: 0.65 }),
+      h('circle', { cx: 46, cy: 44, r: 6, fill: 'currentColor', opacity: 0.65 }),
+      h('path', { d: 'M32 25v8M32 33l-10 6M32 33l10 6', fill: 'none', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round' }))
+
+    /** 会话树胶囊：放在面板头部（不占对话区），点击打开可视化树。 */
+    function SessionTreeCapsule(props) {
+      const { t, onOpen } = props
+      return h('button', {
+        type: 'button',
+        className: 'sa-tree-capsule',
+        title: t('tree.title'),
+        onClick: onOpen,
+      }, PA_ICON, null)
+    }
+
+    /**
+     * 会话树弹层：小圆圈节点 + 连线组成树；节点 = 会话轮次 / 分支起点。
+     * 点击节点定位（当前会话滚到该轮，其它会话切过去）；双击节点或线条编辑注释（仅草稿，不改变定位）。
+     */
+    function SessionTree(props) {
+      const { open, onClose, rootId, rootTitle, branches, treeTurns, annotations, currentId, turns, onJumpTurn, onOpenBranch, onAnnotate, t } = props
+      const [hover, setHover] = React.useState(null)
+      const [editing, setEditing] = React.useState(null)
+      if (!open) return null
+
+      const nodeNotes = annotations?.nodes ?? {}
+      const edgeNotes = annotations?.edges ?? {}
+      const chainOf = (sessionId) => {
+        const stored = treeTurns?.[sessionId]
+        if (Array.isArray(stored) && stored.length) return stored
+        if (sessionId === currentId) return turns.map((item) => ({ turn: item.turn, seq: item.seq, text: item.prompt, time: item.time }))
+        return []
+      }
+      const ordered = [...(branches ?? [])].sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')))
+      const sessions = [{ id: rootId, depth: 0, forkTurn: 0, title: rootTitle || rootId }]
+      for (const branch of ordered) {
+        const parent = sessions.find((item) => item.id === branch.parentId)
+        sessions.push({
+          id: branch.sessionId,
+          parentId: branch.parentId,
+          depth: (parent?.depth ?? 0) + 1,
+          forkTurn: typeof branch.turn === 'number' ? branch.turn : 0,
+          title: branch.title || branch.sessionId,
+        })
+      }
+      const stepX = 190
+      const stepY = 46
+      const topPad = 40
+      const xOf = (session) => 80 + session.depth * stepX
+      const yOf = (session, turnIndex) => {
+        if (!session.parentId) return topPad + turnIndex * stepY
+        const parent = sessions.find((item) => item.id === session.parentId)
+        const parentChain = chainOf(parent?.id)
+        const forkIndex = Math.max(0, Math.min(Math.max(parentChain.length - 1, 0), session.forkTurn))
+        return yOf(parent, forkIndex) + (turnIndex + 1) * stepY
+      }
+      const nodes = []
+      const edges = []
+      for (const session of sessions) {
+        const chain = chainOf(session.id)
+        const list = chain.length ? chain : [{ turn: session.forkTurn ?? 0, text: session.title || '', time: null }]
+        list.forEach((item, index) => {
+          const key = session.id + ':' + index
+          const x = xOf(session)
+          const y = yOf(session, index)
+          nodes.push({
+            key,
+            sessionId: session.id,
+            sessionTitle: session.title,
+            index,
+            turn: item.turn,
+            text: item.text || '',
+            time: item.time,
+            x,
+            y,
+            branchRoot: Boolean(session.parentId) && index === 0,
+            current: session.id === currentId,
+          })
+          if (index > 0) {
+            edges.push({
+              key: 'e:' + session.id + ':' + index,
+              kind: 'chain',
+              x1: x,
+              y1: yOf(session, index - 1),
+              x2: x,
+              y2: y,
+              text: '#' + (item.turn + 1),
+            })
+          }
+          if (session.parentId && index === 0) {
+            const parent = sessions.find((item2) => item2.id === session.parentId)
+            const parentChain = chainOf(parent?.id)
+            const forkIndex = Math.max(0, Math.min(Math.max(parentChain.length - 1, 0), session.forkTurn))
+            edges.push({
+              key: 'f:' + session.id,
+              kind: 'fork',
+              x1: xOf(parent),
+              y1: yOf(parent, forkIndex),
+              x2: x,
+              y2: y,
+              text: session.title,
+            })
+          }
+        })
+      }
+      const width = Math.max(...nodes.map((node) => node.x), xOf(sessions[0]) + 240) + 120
+      const height = Math.max(...nodes.map((node) => node.y), topPad + stepY) + 60
+      const label = (text, max = 22) => {
+        const value = String(text ?? '').replace(/\s+/g, ' ').trim()
+        return value.length > max ? value.slice(0, max) + '…' : value
+      }
+      const activate = (node) => {
+        if (node.sessionId === currentId) {
+          onJumpTurn(node.turn)
+          return
+        }
+        const branch = (branches ?? []).find((item) => item.sessionId === node.sessionId)
+        if (branch) onOpenBranch(branch)
+      }
+      // 编辑框始终从空白开始：注释是新的草稿，不回填节点/线条文字。
+      const startEdit = (kind, key, x, y) => {
+        setHover(null)
+        setEditing({ kind, key, value: '', x, y })
+      }
+      const commitEdit = () => {
+        const draft = editing
+        setEditing(null)
+        if (!draft) return
+        if (typeof onAnnotate === 'function') onAnnotate(draft.kind, draft.key, draft.value)
+      }
+      // 悬停浮层：节点显示该轮的完整原文（不截断），注释显示完整注释。
+      const tooltip = hover && (hover.kind === 'node' || hover.kind === 'note')
+        ? h('div', {
+          className: 'sa-tree-tip',
+          style: {
+            left: Math.max(4, Math.min(hover.x + 16, width - 300)) + 'px',
+            top: Math.max(4, Math.min(hover.y - 8, height - 90)) + 'px',
+          },
+        },
+          h('div', { className: 'sa-tree-tip-idx' },
+            hover.kind === 'note' ? t('tree.annotate') : hover.branchRoot ? t('tree.branches') : '#' + (hover.turn + 1)),
+          h('div', null, String(hover.text ?? '')),
+          hover.kind === 'node' && hover.time ? h('div', { className: 'sa-tree-tip-idx' }, String(hover.time)) : null)
+        : null
+
+      return h('div', {
+        className: 'sa-tree-overlay',
+        onClick: (event) => { if (event.target === event.currentTarget) onClose() },
+      },
+        h('div', { className: 'sa-tree-card' },
+          h('div', { className: 'sa-tree-head' },
+            h('span', null, t('tree.title')),
+            h('span', { className: 'sa-tree-hint' }, t('tree.annotateHint')),
+            h('button', { type: 'button', className: 'sa-tree-close', title: t('tree.close'), onClick: onClose }, '×')),
+          h('div', { className: 'sa-tree-body' },
+            h('svg', { className: 'sa-tree-svg', width, height, viewBox: '0 0 ' + width + ' ' + height },
+              edges.map((edge) => h('g', { key: edge.key },
+                h('line', {
+                  className: 'sa-tree-link' + (edge.kind === 'fork' ? ' branch' : ''),
+                  x1: edge.x1,
+                  y1: edge.y1,
+                  x2: edge.x2,
+                  y2: edge.y2,
+                }),
+                h('line', {
+                  className: 'sa-tree-note-hit',
+                  x1: edge.x1,
+                  y1: edge.y1,
+                  x2: edge.x2,
+                  y2: edge.y2,
+                  stroke: 'transparent',
+                  strokeWidth: 12,
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    startEdit('edge', edge.key, (edge.x1 + edge.x2) / 2 + 6, (edge.y1 + edge.y2) / 2)
+                  },
+                }),
+                edgeNotes[edge.key]
+                  ? h('text', {
+                    className: 'sa-tree-note',
+                    x: (edge.x1 + edge.x2) / 2 + 6,
+                    y: (edge.y1 + edge.y2) / 2 - 6,
+                    onMouseEnter: (event) => { event.stopPropagation(); setHover({ kind: 'note', x: (edge.x1 + edge.x2) / 2 + 14, y: (edge.y1 + edge.y2) / 2 + 2, text: edgeNotes[edge.key] }) },
+                    onMouseLeave: (event) => { event.stopPropagation(); setHover(null) },
+                    onContextMenu: (event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      startEdit('edge', edge.key, (edge.x1 + edge.x2) / 2 + 6, (edge.y1 + edge.y2) / 2)
+                    },
+                  },
+                    h('title', null, edgeNotes[edge.key]),
+                    label(edgeNotes[edge.key], 26))
+                  : null)),
+              nodes.map((node) => h('g', {
+                key: node.key,
+                className: 'sa-tree-node' + (node.current ? ' on' : '') + (node.branchRoot ? ' branch-root' : ''),
+                onMouseEnter: () => setHover({ kind: 'node', ...node }),
+                onMouseLeave: () => setHover(null),
+              },
+                h('circle', {
+                  cx: node.x,
+                  cy: node.y,
+                  r: node.branchRoot ? 7 : 5.5,
+                  onClick: (event) => { event.stopPropagation(); activate(node) },
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    startEdit('node', node.key, node.x + 12, node.y - 10)
+                  },
+                }),
+                h('text', {
+                  className: 'sa-tree-label',
+                  x: node.x + 10,
+                  y: node.y + 3.5,
+                  // 单击文字跳转；右键文字进入注释编辑。
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    activate(node)
+                  },
+                  onContextMenu: (event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    startEdit('node', node.key, node.x + 12, node.y - 10)
+                  },
+                },
+                  h('title', null, node.branchRoot
+                    ? node.sessionTitle
+                    : '#' + (node.turn + 1) + (node.text ? ' ' + node.text : '')),
+                  node.branchRoot ? label(node.sessionTitle, 14) : '#' + (node.turn + 1) + (node.text ? ' ' + label(node.text, 20) : '')),
+                nodeNotes[node.key]
+                  ? h('text', {
+                    className: 'sa-tree-note',
+                    x: node.x + 10,
+                    y: node.y + 16,
+                    onMouseEnter: (event) => { event.stopPropagation(); setHover({ kind: 'note', x: node.x + 18, y: node.y + 6, text: nodeNotes[node.key] }) },
+                    onMouseLeave: (event) => { event.stopPropagation(); setHover(null) },
+                    onContextMenu: (event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      startEdit('node', node.key, node.x + 12, node.y - 10)
+                    },
+                  },
+                    h('title', null, nodeNotes[node.key]),
+                    label(nodeNotes[node.key], 26))
+                  : null)),
+              ),
+            editing
+              ? h('div', {
+                // 编辑框是普通 HTML 浮层（不再塞进 foreignObject），避免被裁剪。
+                className: 'sa-tree-editor',
+                style: {
+                  left: Math.max(4, Math.min(editing.x, width - 300)) + 'px',
+                  top: Math.max(4, Math.min(editing.y - 20, height - 56)) + 'px',
+                },
+              },
+                h('input', {
+                  autoFocus: true,
+                  value: editing.value,
+                  placeholder: t('tree.annotate'),
+                  onChange: (event) => setEditing((state) => (state ? { ...state, value: event.target.value } : state)),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') { event.preventDefault(); commitEdit() }
+                    if (event.key === 'Escape') { event.preventDefault(); setEditing(null) }
+                  },
+                }),
+                h('button', { type: 'button', className: 'primary', onClick: commitEdit }, 'OK'),
+                h('button', { type: 'button', onClick: () => { setEditing(null); if (editing) onAnnotate(editing.kind, editing.key, '') } }, t('tree.reset')))
+              : null,
+            tooltip)))
+    }
+
     // ---- chat message rendering -------------------------------------------
     const MD_INLINE = /(\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*)/g
 
@@ -1762,7 +2139,7 @@ window.__ModuleLoader__.load({
           const lang = line.trim().slice(3).trim()
           const body = []
           i += 1
-          while (i < lines.length && !lines[i].trim().startsWith(marker)) { body.push(lines[i]); i += 1 }
+          while (i < lines.length && lines[i].trim() !== marker) { body.push(lines[i]); i += 1 }
           i += 1
           blocks.push(h('pre', { key: 'b' + blocks.length, className: 'sa-pre' },
             lang ? h('div', { className: 'sa-pre-lang' }, lang) : null,
@@ -1868,6 +2245,9 @@ window.__ModuleLoader__.load({
               h('b', null, item.name), item.args ? ' ' + item.args : ''))))
       }
       const user = row.kind === 'user'
+      const branchable = Boolean(row.tail)
+        && typeof row.seq === 'number'
+        && !(props.running && row.turn === props.activeTurn)
       return h('div', {
         className: 'sa-msg ' + (user ? 'user' : 'assistant'),
         'data-turn': user && row.turn !== undefined ? String(row.turn) : undefined,
@@ -1882,7 +2262,16 @@ window.__ModuleLoader__.load({
                 h('summary', { className: 'sa-think-head' }, t('chat.reasoning')),
                 h('div', { className: 'sa-think-body' }, row.thinking))
               : null,
-            row.text ? h(MarkdownMessage, { text: row.text, live: row.live }) : null))
+            row.text ? h(MarkdownMessage, { text: row.text, live: row.live }) : null,
+            !user && typeof props.onBranch === 'function'
+              ? h('button', {
+                type: 'button',
+                className: 'sa-branch',
+                title: branchable ? t('chat.branch') : t('chat.branchUnavailable'),
+                disabled: !branchable || Boolean(props.branching),
+                onClick: () => { if (branchable && !props.branching) props.onBranch(row) },
+              }, PA_ICON, ' ' + t('chat.branch'))
+              : null))
     }
 
     function Dashboard(props) {
@@ -1908,6 +2297,8 @@ window.__ModuleLoader__.load({
       const [thinkingOn, setThinkingOn] = useState(() => {
         try { return window.localStorage.getItem('dsh.super-agent.thinking') === '1' } catch { return false }
       })
+      const [treeOpen, setTreeOpen] = useState(false)
+      const [branching, setBranching] = useState(false)
       const [reuseOpen, setReuseOpen] = useState(null)
       const [reuseDraft, setReuseDraft] = useState({ title: '', brief: '' })
       const [viewer, setViewer] = useState(null)
@@ -1917,15 +2308,18 @@ window.__ModuleLoader__.load({
       const aliveRef = useRef(true)
       const currentIdRef = useRef(null)
       const chatAttemptsRef = useRef(0)
+      const pushedTurnsRef = useRef('')
 
       useEffect(() => () => { aliveRef.current = false }, [])
 
+      const boardSeqRef = useRef(0)
       const refreshBoard = async () => {
+        const seq = ++boardSeqRef.current
         try {
           const value = await callState(ctx)
-          if (!aliveRef.current) return
-          setSnapshot(value)
-          setError('')
+          if (!aliveRef.current) return value
+          // 后发先至的旧响应不能覆盖新快照（切换工作流/快速刷新时常见）。
+          if (seq === boardSeqRef.current) setSnapshot(value)
           return value
         } catch (cause) {
           if (aliveRef.current) setError(`${t('error.load')}: ${String(cause?.message ?? cause)}`)
@@ -2049,7 +2443,7 @@ window.__ModuleLoader__.load({
             if (item.kind === 'user') break
             if (item.kind === 'assistant') response += (response ? '\n' : '') + item.text
           }
-          list.push({ turn: row.turn, prompt: row.text, response: response.trim().slice(0, 240) })
+          list.push({ turn: row.turn, prompt: row.text, response: response.trim().slice(0, 240), time: row.time, seq: typeof row.seq === 'number' ? row.seq : null })
         }
         return list
       }, [rows])
@@ -2073,6 +2467,107 @@ window.__ModuleLoader__.load({
 
       const running = Boolean(sessionState?.running)
       const sessions = Array.isArray(snapshot?.sessions) ? snapshot.sessions : []
+
+      // ---- 会话树 / 会话分支 ------------------------------------------------
+      const allBranches = Array.isArray(snapshot?.branches) ? snapshot.branches : []
+      const branchRoot = (() => {
+        let id = routerId
+        const seen = new Set()
+        while (id && !seen.has(id)) {
+          seen.add(id)
+          const node = allBranches.find((branch) => branch.sessionId === id)
+          if (!node) return id
+          if (!node.parentId || node.parentId === node.sessionId) return node.workflowId || node.sessionId
+          id = node.parentId
+        }
+        return id || routerId
+      })()
+      const treeBranches = allBranches.filter((branch) => branch.workflowId === branchRoot || branch.parentId === branchRoot)
+      const treeTurnMap = (snapshot && typeof snapshot.treeTurns === 'object' && snapshot.treeTurns) || {}
+      const treeNotes = (snapshot && typeof snapshot.annotations === 'object' && snapshot.annotations) || { nodes: {}, edges: {} }
+      // 把每轮登记进 Host（会话树数据），这样切到分支后仍能看到整棵树。
+      React.useEffect(() => {
+        if (!routerId || !railTurns.length) return
+        const digest = routerId + ':' + railTurns.map((item) => item.turn + ':' + (item.seq ?? '')).join(',')
+        if (digest === pushedTurnsRef.current) return
+        pushedTurnsRef.current = digest
+        void callRpc(ctx, 'tree-turns', {
+          sessionId: routerId,
+          turns: railTurns.slice(-200).map((item) => ({ turn: item.turn, seq: item.seq, text: item.prompt, time: item.time })),
+        }).catch(() => { /* 诊断用途，失败不影响聊天 */ })
+      }, [routerId, railTurns])
+      // 打开会话树时刷新一次，拿到最新的 treeTurns/annotations。
+      React.useEffect(() => {
+        if (treeOpen) void refreshBoard()
+      }, [treeOpen])
+      const annotate = async (kind, key, text) => {
+        try {
+          await callRpc(ctx, 'tree-annotate', { kind, key, text: text ?? '' })
+          await refreshBoard()
+        } catch (cause) {
+          setChatError(String(cause?.message ?? cause))
+        }
+      }
+      const activeTurn = (() => {
+        let turn = -1
+        for (const row of rows) if (row.kind === 'user') turn = row.turn
+        return turn
+      })()
+      const jumpTurn = (turn) => {
+        const host = chatScrollRef.current
+        const node = host ? host.querySelector('[data-turn="' + turn + '"]') : null
+        if (node && host) {
+          host.scrollTo({
+            top: Math.max(0, node.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop - 8),
+            behavior: 'smooth',
+          })
+        }
+      }
+      const openBranch = async (branch) => {
+        if (!branch || branch.sessionId === routerId) return
+        try { window.localStorage.setItem(STORAGE_KEY, branch.sessionId) } catch { /* ignore */ }
+        try {
+          void bindRouter(ctx, branch.sessionId, { title: branch.title || undefined })
+          setRouterId(branch.sessionId)
+          setTreeOpen(false)
+          await refreshBoard()
+        } catch (cause) {
+          setChatError(`${t('chat.branchFailed')}: ${String(cause?.message ?? cause)}`)
+        }
+      }
+      const doBranch = async (row) => {
+        if (!routerId || !row || typeof row.seq !== 'number') return
+        const service = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
+        if (!service || typeof service.fork !== 'function') {
+          setChatError(t('chat.branchFailed'))
+          return
+        }
+        setBranching(true)
+        try {
+          const childId = await service.fork({ sessionId: routerId, atSeq: row.seq, increaseTitle: true })
+          const title = String(row.text || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+          try {
+            await callRpc(ctx, 'branch-add', {
+              sessionId: childId,
+              parentId: routerId,
+              workflowId: branchRoot || routerId,
+              atSeq: row.seq,
+              turn: typeof row.turn === 'number' ? row.turn : null,
+              title,
+            })
+          } catch { /* 树记录失败不阻塞切换 */ }
+          try { window.localStorage.setItem(STORAGE_KEY, childId) } catch { /* ignore */ }
+          void bindRouter(ctx, childId, { title })
+          setRouterId(childId)
+          setTreeOpen(true)
+          await refreshBoard()
+        } catch (cause) {
+          setChatError(`${t('chat.branchFailed')}: ${String(cause?.message ?? cause)}`)
+        } finally {
+          setBranching(false)
+        }
+      }
+
       const memorySections = Array.isArray(snapshot?.memory?.sections) ? snapshot.memory.sections : []
       const memoryEntries = Number(snapshot?.memory?.entries) || 0
       const memoryMax = Number(snapshot?.memory?.max) || 0
@@ -2194,6 +2689,9 @@ window.__ModuleLoader__.load({
         setStaged([])
         setDraft('')
         setSessionState(null)
+        // 立刻丢掉旧会话引用并重算聊天行，避免切换工作流时短暂显示上一个工作流的消息。
+        referenceRef.current = null
+        setTick((value) => value + 1)
       }
 
       // 切换工作流：换绑 Router 会话，聊天与工单看板一起切到该工作流
@@ -2327,6 +2825,8 @@ window.__ModuleLoader__.load({
           setStaged([])
           setTick((value) => value + 1)
         } catch (cause) {
+          // 发送失败时把草稿还回去，避免用户辛苦写的内容被清空。
+          if (text) setDraft((current) => (current ? current : text))
           setError(`发送失败: ${String(cause?.message ?? cause)}`)
         } finally {
           setSending(false)
@@ -2380,7 +2880,16 @@ window.__ModuleLoader__.load({
           rows.length === 0
             ? h('div', { className: 'sa-empty' },
               ready ? t('chat.empty') : t('chat.starting'))
-            : displayRows.map((row, index) => h(ChatMessage, { key: index, row, t, thinkingOn }))),
+            : displayRows.map((row, index) => h(ChatMessage, {
+              key: index,
+              row,
+              t,
+              thinkingOn,
+              running,
+              activeTurn,
+              branching,
+              onBranch: doBranch,
+            }))),
         h(ChatRail, { turns: railTurns, scrollRef: chatScrollRef, t }),
         h('div', { className: 'sa-compose' },
           staged.length || uploading
@@ -2431,6 +2940,7 @@ window.__ModuleLoader__.load({
             running ? h('button', { className: 'sa-btn', onClick: () => void stop() }, t('chat.stop')) : null,
             h('span', { className: 'sa-pill' + (running ? ' on' : '') }, running ? t('chat.running') : t('chat.idle')),
             h('span', { className: 'sa-filebar' },
+              h(SessionTreeCapsule, { t, onOpen: () => setTreeOpen(true) }),
               h('button', {
                 className: 'sa-filecapsule' + (filesOpen ? ' open' : ''),
                 title: t('files.title'),
@@ -2449,6 +2959,7 @@ window.__ModuleLoader__.load({
                       : null,
                     h('span', {
                       className: 'sa-card-title',
+                      title: activeDeliveryGroup ? activeDeliveryGroup.title : t('files.title'),
                       style: { marginBottom: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
                     }, activeDeliveryGroup ? activeDeliveryGroup.title : t('files.title')),
                     h('span', { className: 'sa-spacer' }),
@@ -2466,8 +2977,8 @@ window.__ModuleLoader__.load({
                         },
                         h('div', { className: 'sa-fileicon' }, '📁'),
                         h('div', { className: 'sa-filerow-main' },
-                          h('div', { className: 'sa-filename' }, group.title),
-                          h('div', { className: 'sa-filemeta' }, `${group.count} · ${fmtTime(group.latestAt)}`)),
+                          h('div', { className: 'sa-filename', title: group.title }, group.title),
+                          h('div', { className: 'sa-filemeta' }, `${group.count} · ${fmtDateTime(group.latestAt)}`)),
                         h('button', {
                           className: 'sa-filerow-x',
                           title: t('files.deleteGroup'),
@@ -2606,7 +3117,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'sa-card-title', style: { marginBottom: 0 } }, `${t('approvals.title')} (${approvals.length})`)),
             approvals.map((approval) => h('div', { className: 'sa-approval', key: approval.id },
               h('div', { className: 'sa-approval-head' },
-                h('span', { className: 'sa-dot', style: { background: 'var(--dsw-alias-state-warning,#d97706)' } }),
+                h('span', { className: 'sa-dot', style: { background: DOT.pending } }),
                 h('span', { className: 'sa-approval-title' }, approval.toolName || 'tool'),
                 h('span', { className: 'sa-badge' }, approval.ticketId || t('approvals.scope.router')),
                 approval.reason
@@ -2626,7 +3137,7 @@ window.__ModuleLoader__.load({
               const kindLabel = request.kind === 'writable_dir' ? t('capability.writableDir') : t('capability.fullAccess')
               return h('div', { className: 'sa-approval', key: ticket.id },
                 h('div', { className: 'sa-approval-head' },
-                  h('span', { className: 'sa-dot', style: { background: 'var(--dsw-alias-state-warning,#d97706)' } }),
+                  h('span', { className: 'sa-dot', style: { background: DOT.pending } }),
                   h('span', { className: 'sa-approval-title' }, kindLabel),
                   h('span', { className: 'sa-badge' }, ticket.id)),
                 h('div', { className: 'sa-hint', style: { margin: '2px 0 4px' } },
@@ -2643,7 +3154,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'sa-card-title', style: { marginBottom: 0 } }, `${t('ops.title')} (${pendingOps.length})`)),
             pendingOps.map((op) => h('div', { className: 'sa-approval', key: op.id },
               h('div', { className: 'sa-approval-head' },
-                h('span', { className: 'sa-dot', style: { background: 'var(--dsw-alias-state-danger,#dc2626)' } }),
+                h('span', { className: 'sa-dot', style: { background: DOT.pending } }),
                 h('span', { className: 'sa-approval-title' }, op.kind === 'shell' ? t('ops.kindShell') : t('ops.kindOverwrite')),
                 h('span', { className: 'sa-badge' }, op.ticketId || t('approvals.scope.router'))),
               h('div', { className: 'sa-hint', style: { margin: '2px 0 4px', wordBreak: 'break-all' } }, String(op.detail || '').replace(/\s+/g, ' ').slice(0, 260)),
@@ -2700,7 +3211,7 @@ window.__ModuleLoader__.load({
                     ? h('div', { className: 'sa-memgroup', key: section.name },
                       h('div', { className: 'sa-memhead' }, section.name),
                       section.entries.map((entry) => h('div', { className: 'sa-memrow', key: entry },
-                        h('span', { className: 'sa-memtext' }, entry),
+                        h('span', { className: 'sa-memtext', title: entry }, entry),
                         h('button', {
                           className: 'sa-memdel',
                           title: t('memory.delete'),
@@ -2726,9 +3237,24 @@ window.__ModuleLoader__.load({
                 return next
               })
             },
-          }, t('chat.thinking')),
+          }, t('chat.thinkingToggle')),
           h('span', { className: 'sa-pill' + (running ? ' on' : '') }, running ? t('chat.running') : t('chat.idle'))),
         h('div', { className: 'sa-body' }, chat, board),
+        h(SessionTree, {
+          open: treeOpen,
+          onClose: () => setTreeOpen(false),
+          rootId: branchRoot,
+          rootTitle: workflowLabels[branchRoot] || '',
+          branches: treeBranches,
+          treeTurns: treeTurnMap,
+          annotations: treeNotes,
+          currentId: routerId,
+          turns: railTurns,
+          onJumpTurn: jumpTurn,
+          onOpenBranch: (branch) => { void openBranch(branch) },
+          onAnnotate: (kind, key, text) => { void annotate(kind, key, text) },
+          t,
+        }),
         viewer ? h(FileViewer, { key: viewer.id, delivery: viewer, t, onClose: () => setViewer(null) }) : null)
     }
 

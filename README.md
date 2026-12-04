@@ -73,6 +73,20 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
   bold, links); consecutive tool calls collapse into a single line.
 - **No runtime dependencies** — storage uses Node's built-in `node:sqlite`, with an automatic JSON fallback.
 
+- **Branch any turn (v2.3.0)** — a "branch in new session" button under every Router turn forks the session at that
+  turn (`sessions.fork`), records the relation with `branch-add`, and switches to the new session.
+- **Session tree (v2.3.0)** — the workbench draws the Router conversation as a tree (root / branches / turns); click a
+  node to jump to that turn, right-click to annotate it, hover for the full text.
+- **One status palette (v2.3.0)** — ticket dots, workflow counters and approval cards share one colour set: running
+  blue, done green, archived grey, failed red, waiting-for-approval amber.
+- **Reliable wake-ups (v2.2.0 / v2.3.0)** — wake cards are persisted before delivery, claimed by exactly one plugin
+  instance and merged inside `wakeMergeMs` (400 ms), so a crash no longer loses them and two panels no longer inject twice.
+- **No duplicate finish notices (v2.3.0)** — a settlement gate in all three realms suppresses the native
+  `[Background subagent … finished]` notice once a Worker has been continued with `ticket_send`; `[worker_report]` is
+  the single completion channel.
+- **Self-healing storage (v2.2.0)** — a corrupted `kv.state` is restored from `tickets.json` and the damaged copy is
+  kept aside; effects / approval files are quarantined instead of silently overwritten.
+
 ## Requirements and compatibility
 
 | Item | Requirement |
@@ -85,15 +99,25 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 
 ## Installation
 
-### From npm (recommended)
+### From GitHub (recommended)
 
-1. Open DSH → **Settings → Plugins**.
-2. Search for `dsh-poor-agent` and install it.
-3. **Restart DSH.** Host-side tools, the state endpoint, and the presets load at startup; hot reload is not enough.
-4. Refresh the page. The **"Poor Agent"** sidebar entry means it is live.
+```powershell
+# Pinned to the release commit. Requires git on PATH — the DSH desktop app does not bundle git.
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v2.3.0"
+```
+
+**Restart DSH** afterwards (Host-side tools, the state endpoint and the presets load at startup; hot reload is not
+enough), then refresh the page. The **"Poor Agent"** sidebar entry means it is live.
+
+### From a local tarball (no git, no network)
+
+1. Download `dsh-poor-agent-2.3.0.tgz` from the Releases page, or build it yourself with `npm pack`.
+2. DSH → **Settings → Plugins** → install, and paste the **absolute** path of the `.tgz` — for example
+   `C:\tmp\dsh-poor-agent-2.3.0.tgz`.
+3. Restart DSH, then refresh the page.
 
 > The plugin ships as a bundle (`dsh.bundle.patch` + `dsh.client`). Installation inserts two presets and a host row;
-> you do not edit `cordis.patch.yml` by hand.
+> you do not edit `cordis.patch.yml` by hand. There is no npm release yet — install from GitHub or from a tarball.
 
 ### From a local directory (development)
 
@@ -251,18 +275,22 @@ through the approval UI) or use a platform temp directory.
 > Why not just escalate: `sandbox_permissions` is fail-closed inside a Worker sub-session — retrying with
 > `danger-full-access` only returns a fixed refusal and never reaches the approval bridge. Use `capability_request`.
 
-## Destructive-operation guard (v2.1.6)
+## Destructive-operation guard (v2.2.0)
 
 Deleting, moving, clearing, or overwriting existing files no longer relies on prompt discipline alone:
 
 - **Shell commands** — `pwsh` / `bash` matching `Remove-Item`, `Clear-Content`, `Move-Item`, `Rename-Item`, `rm`, `del`,
   `mv`, `rmdir`, `unlink`, `truncate`, `git clean`, `git reset --hard`, `reg delete` and friends are refused; the workbench
   shows a **destructive operation pending approval** card (command, ticket, Allow once / Deny).
-- **File tools** — the Host-owned `write` refuses to overwrite an existing file (creating one is unaffected); the official
-  `tool-fs` `applyPatch` / `write` / `edit` are switched off in the preset so nothing slips past it.
+- **File tools** — the Host-owned `write` refuses to overwrite an existing file and `edit` refuses to touch one at all
+  (creating is unaffected); the official `tool-fs` `applyPatch` / `write` / `edit` are switched off in the preset so
+  nothing slips past it.
 - **One-shot approval** — Allow once applies to the same command/path for that agent only, expires after 10 minutes, and is
   consumed on first use. The ticket returns to `running` and the Worker receives `[ops_granted]` and may retry once;
   Deny moves it to `blocked / ops-denied`.
+- **Approved writes land (v2.3.0)** — clicking Allow once for a path outside the workspace now writes it from the
+  plugin process (`fallback: 'approved-direct-write'`) instead of being refused a second time by the DSH sandbox; the
+  `ctx.fs.resolve` shape bug (its `{ targetKey, displayPath }` result was concatenated as a string) is fixed too.
 - The command detection is a regex heuristic (obfuscated forms can slip through); keep `workspace-write` and DSH approval
   policies for real data safety.
 - Controlled environments can set `allowDestructiveOps: true` to skip the guard (default `false`).

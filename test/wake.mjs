@@ -38,6 +38,7 @@ function makeCtx(role) {
   const prompts = []
   const signals = []
   const handlers = new Map()
+  const disposers = []
   const sessionController = {
     prompt(request, signal) {
       prompts.push(request)
@@ -55,6 +56,7 @@ function makeCtx(role) {
     },
     effect(fn) {
       const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
       return () => { if (typeof dispose === 'function') dispose() }
     },
     on(event, handler) {
@@ -71,10 +73,18 @@ function makeCtx(role) {
       async interrupt() { return true },
     },
   }
-  return { ctx, tools, prompts, signals, handlers }
+  return { ctx, tools, prompts, signals, handlers, disposers }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const waitFor = async (predicate, timeoutMs = 6000) => {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (predicate()) return true
+    await sleep(100)
+  }
+  return false
+}
 const results = []
 async function check(name, fn) {
   try { await fn(); results.push('ok: ' + name) } catch (e) { results.push('FAIL: ' + name + ' -> ' + e.message) }
@@ -84,11 +94,13 @@ async function check(name, fn) {
 seed()
 const worker = makeCtx('worker')
 await plugin.apply(worker.ctx, { role: 'worker', storeDir, wakeMergeMs: 20 })
+// v2.1.7：唤醒卡落在 effects.json，只有 Router/Host 角色的 drain 会投递；这里在同一 ctx 上再挂 router 角色。
+await plugin.apply(worker.ctx, { role: 'router', storeDir })
 const report = worker.tools.get('ticket_report')
 
 await check('waiting report injects worker_report card', async () => {
   await report.execute({ ticket_id: ticketId, status: 'waiting', summary: 'need user input', stage: 'waiting-for-user' }, { agent: { id: workerSessionId } })
-  await sleep(800)
+  await waitFor(() => worker.prompts.length >= 1)
   if (worker.prompts.length !== 1) throw new Error('prompts=' + worker.prompts.length)
   const req = worker.prompts[0]
   if (req.sessionId !== routerSessionId) throw new Error('sessionId=' + req.sessionId)
@@ -102,13 +114,13 @@ await check('waiting report injects worker_report card', async () => {
 
 await check('same status twice only wakes once', async () => {
   await report.execute({ ticket_id: ticketId, status: 'waiting', summary: 'still waiting' }, { agent: { id: workerSessionId } })
-  await sleep(800)
+  await sleep(2500)
   if (worker.prompts.length !== 1) throw new Error('duplicate wake: ' + worker.prompts.length)
 })
 
 await check('ready report wakes again', async () => {
   await report.execute({ ticket_id: ticketId, status: 'ready', summary: 'all done', stage: 'done' }, { agent: { id: workerSessionId } })
-  await sleep(800)
+  await waitFor(() => worker.prompts.length >= 2)
   if (worker.prompts.length !== 2) throw new Error('prompts=' + worker.prompts.length)
   const text = worker.prompts[1].content.map((part) => part.text ?? '').join('')
   if (!text.includes('status=ready')) throw new Error(text)
@@ -116,19 +128,23 @@ await check('ready report wakes again', async () => {
 
 await check('progress does not wake', async () => {
   await report.execute({ ticket_id: ticketId, status: 'progress', summary: 'midway', stage: 'implement' }, { agent: { id: workerSessionId } })
-  await sleep(800)
+  await sleep(2500)
   if (worker.prompts.length !== 2) throw new Error('progress should not wake: ' + worker.prompts.length)
 })
 
 // ---- 会话结束 → 唤醒 ----
 seed()
+// 停掉上一段 worker ctx 上的 drain 定时器，避免它抢走本段的唤醒卡。
+for (const dispose of worker.disposers) {
+  try { dispose() } catch { /* ignore */ }
+}
 const router = makeCtx('router')
 await plugin.apply(router.ctx, { role: 'router', storeDir, wakeMergeMs: 20 })
 await check('subagent/end archives and wakes router', async () => {
   const handler = router.handlers.get('subagent/end')
   if (typeof handler !== 'function') throw new Error('no subagent/end handler')
   handler({ id: workerSessionId, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'finished work' }] })
-  await sleep(800)
+  await waitFor(() => router.prompts.length >= 1)
   if (router.prompts.length !== 1) throw new Error('prompts=' + router.prompts.length)
   const tip = router.prompts[0]
   if (tip.sessionId !== routerSessionId) throw new Error('sessionId=' + tip.sessionId)
@@ -161,8 +177,10 @@ await check('subagent/end archives and wakes router', async () => {
     subagents: { async startActivation() { return {} }, async sendMessage() { return true }, async interrupt() { return true } },
   }
   await plugin.apply(ctx, { role: 'worker', storeDir: seeded, wakeMergeMs: 20 })
+  // drain 只有 Router/Host 角色会跑：这里再挂一个 router 实例消费队列。
+  await plugin.apply(ctx, { role: 'router', storeDir: seeded })
   await tools.get('ticket_report').execute({ ticket_id: 'T-followup', status: 'ready', summary: 'done' }, { agent: { id: 'session-w2' } })
-  await sleep(800)
+  await waitFor(() => followed.length >= 1)
   if (followed.length !== 1) results.push('FAIL: agents.followup fallback -> ' + followed.length)
   else if (!String(followed[0].content?.[0]?.text ?? '').includes('[worker_report]')) results.push('FAIL: agents.followup content')
   else results.push('ok: agents.followup fallback')
@@ -194,8 +212,9 @@ await check('subagent/end archives and wakes router', async () => {
     subagents: { async startActivation() { return {} }, async sendMessage() { return true }, async interrupt() { return true } },
   }
   await plugin.apply(ctx, { role: 'worker', storeDir: seeded, wakeMergeMs: 20 })
+  await plugin.apply(ctx, { role: 'router', storeDir: seeded })
   await tools.get('ticket_report').execute({ ticket_id: 'T-throw', status: 'ready', summary: 'done' }, { agent: { id: 'session-w3' } })
-  await sleep(800)
+  await waitFor(() => followed.length >= 1)
   if (followed.length !== 1) results.push('FAIL: prompt throw falls back to followup -> ' + followed.length)
   else if (!String(followed[0].content?.[0]?.text ?? '').includes('[worker_report]')) results.push('FAIL: fallback followup content')
   else results.push('ok: prompt throw falls back to followup')

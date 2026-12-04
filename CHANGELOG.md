@@ -7,6 +7,60 @@
 
 暂无。
 
+## [2.3.0] - 2026-12-04
+
+与内部版本 2.3.0 对齐。内部 2.1.7 从未单独开源发布，其修复已并入 [2.2.0]，本条目直接从 2.2.0 跳到 2.3.0。
+
+### Added
+
+- **主控会话分支**：主控每一轮结束都可以「在新会话中分支」——基于该轮快照 `sessions.fork` 新建会话，Host 记一条 `branch-add` 关系（父会话 / 分支会话 / 工作流 / 第几轮 / 标题），`state` 载荷返回 `branches`，工作台据此把分支画进会话树。
+- **会话树**：新增 RPC `tree-turns`（按会话取每轮 `seq` / 角色 / 摘要，最多 200 轮、每轮截断 4000 字）与 `tree-annotate`（写入 / 清空轮次注释）。前台用 SVG 画圆点与连线：竖线是同会话的轮次，斜线是分支；点节点跳转并滚动到该轮，右键加注释，悬停显示该轮全文。
+- **状态色统一**：工单状态点、工作流计数、审批卡片共用一套调色板（进行中蓝 `#3b82f6`、完成绿 `#15803d`、归档灰 `#6b7280`、失败红 `#dc2626`、待批琥珀 `#d97706`），失败优先于归档显示。
+- **`test/approved-write.mjs` / `test/settlement-gate.mjs`**：两套新测试，覆盖「批准写工作区外文件走直写」与「结算闸门只拦本 Worker 的原生完成通知」。
+
+### Changed
+
+- **唤醒改领取制**：唤醒卡片先落盘再标记，由某个插件实例 `effects.claim` 领取后才注入，多个面板不会再重复注入；`wakeMergeMs`（400ms）合并窗口 + 200ms 容差真正生效。
+- **长文本与时间戳**：会话树节点标题支持悬停看全文，时间统一显示为 `YYYY-MM-DD HH:MM`。
+- **图标与说明**：侧栏与树头改用内联 `PA_ICON`，不再依赖 `icon.svg` 的加载时序；会话树注释编辑框改为浮层，不再挤压节点。
+
+### Fixed
+
+- **`ctx.fs.resolve` 返回值被当字符串拼路径**：该 API 返回 `{ targetKey, displayPath }`，2.1.6 直接拿它拼字符串，导致报错 `The "path" argument must be of type string` / `无法解析目标文件路径：[object Object]`；2.3.0 优先取 `targetKey`。
+- **批准后写工作区外文件仍被拒**：点了「允许一次」，写入仍被 DSH 沙箱挡下（`file access denied under workspace-write mode`）。2.3.0 起由插件进程直写，标记 `fallback: approved-direct-write`。
+
+### Tests
+
+- 离线测试 13 套 87 条断言全部通过（新增 2 套，`test/regression.mjs` 扩到 12 条）。
+
+
+## [2.2.0] - 2026-12-03
+
+与内部版本 2.2.0 对齐。这一版是体检修复版：对 2.1.6 做了一次完整审阅（`docs/AUDIT-v2.1.6.md`），修掉全部 P1 与关键 P2——状态机闭环、护栏收口、唤醒正确性、存储自愈、RPC 契约、前端 UI bug。无公开 API 删除、无数据格式破坏。
+
+### Added
+
+- **`edit` 覆盖审批**：编辑一个已存在的文件现在与 `write` 同级——登记 `kind: edit` 待批准并抛 `DESTRUCTIVE_APPROVAL_REQUIRED`，批准一次才放行一次（2.1.6 里 `edit` 完全绕过护栏）。
+- **唤醒合并窗口**：唤醒卡片先落盘再标记（崩溃/重启不丢卡），同窗口的卡片合并成一张 prompt 注入；`wakeMergeMs`（默认 400ms）真正生效。
+- **Host RPC `ticket-reuse`**：前台「复用」按钮不再假成功；未知 RPC 方法返回 `bad-request`（2.1.6 是静默返回全量 state）。
+- **存储自愈**：SQLite `kv.state` 损坏时自动从 `tickets.json` 恢复并留档（`state.corrupt.<ts>` + journal `corrupt-state`）；effects / pending-ops / destructive-allow 损坏时隔离留档而不是下次静默覆盖。
+- **`test/regression.mjs`**：11 条回归断言，覆盖 edit 护栏、一次性放行命令绑定与过期、`ticket_send` 重置唤醒、越权/迟到汇报拒绝、reuse 归属、未知 RPC、`kv.state` 自愈。
+
+### Changed
+
+- **Worker 改 `delivery:'caller'`**：原生 `[Background subagent … finished]` 不再投给 Router，`[worker_report]` 成为唯一完成通知（2.1.6 每次完成可能唤醒 Router 两轮）。
+- **状态机闭环**：`ticket_report` 校验工单归属与终态（迟到的汇报不再复活已关闭/归档工单）；`send/retry/close/capability-answer/worker-release` 统一状态守卫；`send/retry` 清 `archivedAt` 并重置唤醒闩锁；`ticket_close` 幂等且清理悬挂能力申请；spawn 失败自动归档不再占配额；reuse 的 `subagent/end` 归到最新工单。
+- **护栏收口**：破坏性 shell 正则补上 `Set-Content`/`Out-File`/重定向/`node -e` 等写语义；一次性放行现在绑定命令内容并校验 TTL（过期不再生效）；`ops-answer` 先校验工单存在再落放行记录。
+- **RPC 版 `ticket-retry`** 与工具版对齐：注册可写根、失败也落盘归档、不再有无效的 progress 唤醒调用。
+- 前端：工单「最近汇报」摘要正常渲染、发送失败恢复草稿、轮询不再冲掉错误提示、切换工作流不再残留旧聊天、补齐 5 个状态键、`bindRouter` 透传标题、Markdown 围栏精确闭合。
+
+### Fixed
+
+- 状态机：归档工单被 send/retry/capability-answer 复活成僵尸并占用并发名额；任意 Worker 可修改别人的工单；reuse 后被关闭的是源工单。
+- 唤醒：同一工单 `waiting → 回答 → 再次 waiting` 因闩锁永久不再唤醒；能力申请不唤醒 Router；进程在投递窗口内退出导致唤醒丢失。
+- 存储：`kv.state` 损坏后所有工具/RPC 永久报 `Unexpected end of JSON input`；effects 并发写入互相覆盖。
+- 前端：「复用」按钮假成功；汇报摘要永远空白；`ticket-reuse` / 未知 RPC 静默成功。
+
 ## [2.1.6] - 2026-12-03
 
 与内部版本 2.1.6 对齐。这一版补上 v1 就缺的「A 类破坏性操作没有护栏」：删除、移动、覆盖已有文件默认被硬拦，前台批准一次才放行一次。
