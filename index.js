@@ -2909,7 +2909,7 @@ const addPendingOp = (op) => {
     }, { prepend: true }))
 
     // 诊断用：构建标记，前台底部显示，便于确认运行的是新代码。
-    const BUILD = 'r34-2026-12-07';
+    const BUILD = 'r35-2026-12-07';
     const buildPayload = async () => {
       const state = await store.load()
       const memory = await readMemory(storeDir)
@@ -3921,6 +3921,7 @@ const addPendingOp = (op) => {
           if (typeof key !== 'string' || !key) {
             return reply(rpcId, { ok: false, error: { code: 'bad-request', message: 'key is required.' } })
           }
+          let annotations = null
           await enqueue(async () => {
             const doc = readApprovalHistory()
             const map = kind === 'node' ? doc.annotations.nodes : doc.annotations.edges
@@ -3931,8 +3932,9 @@ const addPendingOp = (op) => {
               throw new Error('注释数量已达上限（2000）。')
             }
             writeApprovalHistory(doc)
+            annotations = doc.annotations
           })
-          return reply(rpcId, { ok: true, value: { ok: true } })
+          return reply(rpcId, { ok: true, value: { ok: true, annotations } })
         }
         if (message.payload.method === 'approval-history-rollback') {
           const id = message.payload.payload?.id

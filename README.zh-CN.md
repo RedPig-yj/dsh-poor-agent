@@ -70,6 +70,16 @@ Poor Agent 把「编排」从「执行」里拆出来：
 - 未知 RPC 方法返回 `bad-request`（此前静默返回全量快照）；
 - Worker 改 `delivery: 'caller'`，完成通知只走 `[worker_report]`，不再重复唤醒主控。
 
+## 3.0.1 破坏性记录的注释与运行指示（2026-12-07）
+
+- **工作流 chip 运行指示**：工作流会话或工单忙碌时，chip 里出现 13px 旋转弧线（1.5s 一圈 + 虚线描边），
+  系统开启「减少动态效果」时保持静止。
+- **注释写完立刻显示**：破坏性记录里给节点/连线写注释后立即出现在树上——Host 的 `approval-history-annotate`
+  现在回传最新 `annotations`，前端对旧宿主会补拉一次 `approval-history`。
+- **列表不再被拽到底部**：写注释、刷新数据不再把记录树滚到最新一条，只有刚打开或切换视图时才滚到底。
+- **注释输入框能取消了**：Esc / 「×」/ 点编辑框以外的任何地方都收起输入框，Esc 不再顺带关闭整个记录弹窗。
+- 判定为补丁版（PATCH）：包名、补丁 id、存储结构、RPC 与 HTTP 路径均未变，直接覆盖升级。
+
 ## 3.0.0 审批网关与源码对比（2026-12-07）
 
 - **破坏性命令护栏重做**：判定改挂 `tools/pre-execute`，`pwsh` / `bash` / `powershell` 一致生效，判定写 `guard.log`。
@@ -105,7 +115,7 @@ Poor Agent 把「编排」从「执行」里拆出来：
 
 ```powershell
 # 锁定到发布提交。需要本机 PATH 里有 git —— DSH 桌面端不自带 git。
-dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.0"
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.1"
 ```
 
 装完**重启 DSH**（Host 侧的工具、状态接口和预设只在启动时加载，热重载不生效），然后刷新页面：侧栏出现
@@ -113,8 +123,8 @@ dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.0"
 
 ### 从本地 tgz 安装（无 git、无外网）
 
-1. 从 Releases 页下载 `dsh-poor-agent-3.0.0.tgz`，或自己跑 `npm pack` 打一个。
-2. DSH → **设置 → 插件** → 安装，粘贴该 `.tgz` 的**绝对路径**，例如 `C:\tmp\dsh-poor-agent-3.0.0.tgz`。
+1. 从 Releases 页下载 `dsh-poor-agent-3.0.1.tgz`，或自己跑 `npm pack` 打一个。
+2. DSH → **设置 → 插件** → 安装，粘贴该 `.tgz` 的**绝对路径**，例如 `C:\tmp\dsh-poor-agent-3.0.1.tgz`。
 3. 重启 DSH，刷新页面。
 
 > 插件以 bundle 形式发布（`dsh.bundle.patch` + `dsh.client`），安装时会自动插入两个预设和一个 Host 行，

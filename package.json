@@ -1,6 +1,6 @@
 {
   "name": "dsh-poor-agent",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "DSH orchestration plugin that splits work into tickets and runs each one in an isolated Worker session, in parallel.",
   "type": "module",
   "license": "MIT",
@@ -47,7 +47,7 @@
     "docs/AUDIT-v2.1.6.md"
   ],
   "scripts": {
-    "test": "node test/validate.cjs && node test/smoke.mjs && node test/host.mjs && node test/client.mjs && node test/wake.mjs && node test/state.mjs && node test/effects.mjs && node test/store.mjs && node test/mandate.mjs && node test/markdown.mjs && node test/regression.mjs && node test/approved-write.mjs && node test/settlement-gate.mjs && node test/pre-execute-gate.mjs && node test/owner-annotation.mjs"
+    "test": "node test/validate.cjs && node test/smoke.mjs && node test/host.mjs && node test/client.mjs && node test/wake.mjs && node test/state.mjs && node test/effects.mjs && node test/store.mjs && node test/mandate.mjs && node test/markdown.mjs && node test/regression.mjs && node test/approved-write.mjs && node test/settlement-gate.mjs && node test/pre-execute-gate.mjs && node test/owner-annotation.mjs && node test/history-annotation.mjs"
   },
   "devDependencies": {
     "js-yaml": "^4.3.2"

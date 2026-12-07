@@ -7,6 +7,28 @@
 
 暂无。
 
+## [3.0.1] - 2026-12-07
+
+### Added
+
+- Workflow chips show a running indicator (`.sa-wf-spin` + `WorkflowSpinner`): a 13 px arc rotating in 1.5 s while a
+  workflow session or a workflow ticket is busy; static under `prefers-reduced-motion`.
+- `test/history-annotation.mjs`: the annotation RPC must return the annotation table, the table must be readable back
+  after it is written, and clearing an annotation must remove its key.
+
+### Fixed
+
+- Annotations in the destructive-operation record ("破坏性记录") now appear as soon as they are written.
+  `approval-history-annotate` used to reply `{ ok: true }` only, so the client replaced its local table with
+  `value.annotations` (`undefined`); the host now returns the latest `annotations`, and the client falls back to one
+  `approval-history` read for older hosts.
+- The destructive-operation record no longer jumps to the newest entry after every annotation: auto-scroll is gated by
+  `pendingScrollRef`, so it only happens when the tree opens or the view switches.
+- The annotation editor can be cancelled again: Enter / Escape inside the input stop propagation (the tree container
+  checks `!event.defaultPrevented`), a `×` button was added, and a click anywhere outside the editor (tree, node,
+  title, overlay) closes it.
+- Build markers bumped to `r35-2026-12-07` (host `BUILD` and client `CLIENT_BUILD`); the panel title shows them.
+
 ## [3.0.0] - 2026-12-07
 
 ### Breaking
@@ -273,7 +295,8 @@ Worker 会话并行执行，结果自动回流。
   `effects` / `store` / `mandate` / `markdown`），不需要 DSH 运行时。
 - **文档**：中英 README、`docs/ARCHITECTURE.md`（架构与原理）、`docs/PLAN-v2.md`（冻结方案）。
 
-[Unreleased]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v3.0.1
 [3.0.0]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v3.0.0
 [2.3.0]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v2.1.6...v2.2.0

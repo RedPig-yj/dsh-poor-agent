@@ -102,6 +102,10 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
   otherwise the target file's current content is shown.
 - **One-button approval cards (v3.0.0)** — cards keep a single "审批详情" entry; the dock holds the editable command and the
   allow / allow-once / reject decisions.
+- **Running indicator on workflow chips (v3.0.1)** — a workflow session or a busy workflow ticket shows a small
+  rotating arc in its chip while it runs; static under `prefers-reduced-motion`.
+- **Annotations in the destructive-operation record (v3.0.1)** — an annotation appears as soon as it is written, the tree
+  stops jumping to the newest entry, and the editor closes on Escape, on `×`, or on a click outside it.
 
 ## Requirements and compatibility
 
@@ -119,7 +123,7 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 
 ```powershell
 # Pinned to the release commit. Requires git on PATH — the DSH desktop app does not bundle git.
-dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.0"
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.1"
 ```
 
 **Restart DSH** afterwards (Host-side tools, the state endpoint and the presets load at startup; hot reload is not
@@ -127,9 +131,9 @@ enough), then refresh the page. The **"Poor Agent"** sidebar entry means it is l
 
 ### From a local tarball (no git, no network)
 
-1. Download `dsh-poor-agent-3.0.0.tgz` from the Releases page, or build it yourself with `npm pack`.
+1. Download `dsh-poor-agent-3.0.1.tgz` from the Releases page, or build it yourself with `npm pack`.
 2. DSH → **Settings → Plugins** → install, and paste the **absolute** path of the `.tgz` — for example
-   `C:\tmp\dsh-poor-agent-3.0.0.tgz`.
+   `C:\tmp\dsh-poor-agent-3.0.1.tgz`.
 3. Restart DSH, then refresh the page.
 
 > The plugin ships as a bundle (`dsh.bundle.patch` + `dsh.client`). Installation inserts two presets and a host row;

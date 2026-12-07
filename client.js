@@ -2118,6 +2118,7 @@ function HistoryTree(props) {
       const [openMonths, setOpenMonths] = useState({})
       const [openYears, setOpenYears] = useState({})
       const bodyRef = useRef(null)
+      const pendingScrollRef = useRef(false)
 
       const scrollToLatest = () => {
         const el = bodyRef.current
@@ -2144,9 +2145,15 @@ function HistoryTree(props) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [open])
 
-      // 记录树打开 / 刷新 / 切换视图后自动滚到最底部（最新一条）
+      // 只在「打开 / 切换视图」时预约一次滚动到底部；写注释、刷新等数据变化不再把列表拽到最底。
       useEffect(() => {
         if (!open) return
+        pendingScrollRef.current = true
+      }, [open, view])
+
+      useEffect(() => {
+        if (!open || !data || !pendingScrollRef.current) return
+        pendingScrollRef.current = false
         const timer = setTimeout(() => {
           const el = bodyRef.current
           if (el) el.scrollTop = el.scrollHeight
@@ -2170,11 +2177,31 @@ function HistoryTree(props) {
       const annotate = async (kind, key, text) => {
         try {
           const value = await callRpc(ctx, 'approval-history-annotate', { kind, key, text })
-          setData((state) => (state ? { ...state, annotations: value.annotations } : state))
+          let annotations = value?.annotations
+          // 旧宿主只回 { ok: true }，不回注释表；补一次读取，保证注释写完立刻显示。
+          if (!annotations) {
+            try {
+              const latest = await callRpc(ctx, 'approval-history', {})
+              annotations = latest?.annotations
+            } catch { annotations = null }
+          }
+          if (annotations) setData((state) => (state ? { ...state, annotations } : state))
         } catch (error) {
           setError(String(error?.message ?? error))
         }
       }
+      // 点编辑框以外的任何地方（树、标题栏、遮罩）都取消注释输入。
+      useEffect(() => {
+        if (!editing) return
+        const onDown = (event) => {
+          const target = event.target
+          if (target && typeof target.closest === 'function' && target.closest('.sa-tree-editor')) return
+          setEditing(null)
+        }
+        document.addEventListener('pointerdown', onDown, true)
+        return () => document.removeEventListener('pointerdown', onDown, true)
+      }, [editing])
+
       const rollback = async (entry) => {
         setBusy(true)
         setError('')
@@ -2313,11 +2340,19 @@ function HistoryTree(props) {
             ref: bodyRef,
             style: { flex: 1, minWidth: 0 },
             onClick: (event) => {
-              const node = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-entry]') : null
-              if (!node) return
+              const target = event.target
+              // 点编辑框本身不做任何事（保存/取消由编辑框自己的按钮处理）。
+              if (target && typeof target.closest === 'function' && target.closest('.sa-tree-editor')) return
+              const node = target && typeof target.closest === 'function' ? target.closest('[data-entry]') : null
+              if (!node) {
+                // 点空白处取消注释输入。
+                if (editing) setEditing(null)
+                return
+              }
               const id = node.getAttribute('data-entry')
               if (!id) return
               event.stopPropagation()
+              if (editing) setEditing(null)
               void openEntry(id)
             },
           },
@@ -2359,7 +2394,7 @@ function HistoryTree(props) {
                     width,
                     height,
                     style: { display: 'block' },
-                    onKeyDown: (event) => { if (event.key === 'Escape') onClose() },
+                    onKeyDown: (event) => { if (event.key === 'Escape' && !event.defaultPrevented) onClose() },
                     tabIndex: 0,
                   },
                     edges.map((edge) => {
@@ -2507,6 +2542,7 @@ function HistoryTree(props) {
                         left: Math.max(4, Math.min(editing.x, width - 300)) + 'px',
                         top: Math.max(4, Math.min(editing.y, height - 56)) + 'px',
                       },
+                      onClick: (event) => event.stopPropagation(),
                     },
                       h('input', {
                         autoFocus: true,
@@ -2514,11 +2550,13 @@ function HistoryTree(props) {
                         placeholder: t('tree.annotate'),
                         onChange: (event) => setEditing((state) => (state ? { ...state, value: event.target.value } : state)),
                         onKeyDown: (event) => {
-                          if (event.key === 'Enter') { event.preventDefault(); commitEdit() }
-                          if (event.key === 'Escape') { event.preventDefault(); setEditing(null) }
+                          // stopPropagation：Escape 只关输入框，不再冒泡到树容器把整个弹窗关掉。
+                          if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); commitEdit() }
+                          else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditing(null) }
                         },
                       }),
                       h('button', { type: 'button', className: 'primary', onClick: commitEdit }, 'OK'),
+                      h('button', { type: 'button', title: '取消（Esc）', onClick: () => setEditing(null) }, '×'),
                       h('button', { type: 'button', onClick: () => { setEditing(null); if (editing) void annotate(editing.kind, editing.key, '') } }, t('tree.reset')))
                     : null,
                   tip)),
@@ -2638,7 +2676,7 @@ function ChatRail(props) {
     }
 
     /** Poor Agent 图标（与插件 icon.svg 同形，去掉底色块）。 */
-    const CLIENT_BUILD = 'r34-2026-12-07'
+    const CLIENT_BUILD = 'r35-2026-12-07'
 const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' },
       h('circle', { cx: 32, cy: 18, r: 7, fill: 'currentColor' }),
       h('circle', { cx: 18, cy: 44, r: 6, fill: 'currentColor', opacity: 0.65 }),
