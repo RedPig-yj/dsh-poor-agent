@@ -60,7 +60,7 @@
 Router 会话（主控）
    │  ticket_create ×N（每张工单：title + 自包含 brief）
    │  → 写 state.db / tickets.json
-   │  → ctx.subagents.startActivation(provider:'spawn', agentPreset:'super-agent-worker',
+   │  → ctx.subagents.startActivation(provider:'spawn', agentPreset:'poor-agent-worker',
    │                                   maxDepth:1, delivery:'parent')
    │  → 立刻结束回合，回复用户「已派 2 个工单」
    ▼
@@ -111,8 +111,8 @@ dsh-poor-agent/
 通过 `dsh.client` 声明 + `window.__ModuleLoader__.load` 加载，用两次插槽注册进入宿主界面：
 
 ```js
-ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'super-agent', order: 12, ... }))
-ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'super-agent', ... }))
+ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'poor-agent', order: 12, ... }))
+ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'poor-agent', ... }))
 ```
 
 > 插槽由宿主声明，第三方包只能用 `inject` 等待，不能直接 `register`——这是踩过的坑。
@@ -185,7 +185,7 @@ worker 已实现导出并跑通 3 个测试，改动在 src/export.mjs。
 ## 8. 持久化与恢复
 
 ```
-~/.dsh/super-agent/            （或 config.storeDir）
+~/.dsh/poor-agent/            （或 config.storeDir）
 ├─ state.db                    SQLite：kv(state) + journal（每次 save/import 记录）
 ├─ tickets.json                只读导出（兼容看板/脚本/测试；外部改 mtime 会重新导入）
 ├─ effects.json                唤醒/投递副作用队列（原子写）
@@ -259,7 +259,7 @@ DSH 的沙箱提权在 Worker 子会话里是 **fail-closed** 的：`sandbox_per
 
 v1 的缺口是「删除/移动/覆盖已有文件」没有硬拦截，全靠 persona 约束。2.1.6 起在 Host 侧兜底：
 
-- **拦截点一：shell 命令**。`ctx.tools.guard(...)`（effect id `super-agent: destructive guard`）对 `pwsh` / `bash`
+- **拦截点一：shell 命令**。`ctx.tools.guard(...)`（effect id `poor-agent: destructive guard`）对 `pwsh` / `bash`
   的 `command` 跑正则 `DESTRUCTIVE_SHELL`（`Remove-Item`、`Clear-Content`、`Move-Item`、`Rename-Item`、`rm`、`rmdir`、
   `del`、`erase`、`mv`、`rename`、`unlink`、`shred`、`format-volume`、`diskpart`、`reg delete`、`git clean`、
   `git reset --hard`、`truncate` 等）；命中即登记 `{ kind: 'shell', agentId, ticketId, path: 命令, reason }`
@@ -284,7 +284,7 @@ v1 的缺口是「删除/移动/覆盖已有文件」没有硬拦截，全靠 pe
 
 ### 工作流
 
-- 一个 Router 会话 = 一个工作流；前台顶部可切换/新建（`sessions.create({ agentPreset:'super-agent-router' })`）；
+- 一个 Router 会话 = 一个工作流；前台顶部可切换/新建（`sessions.create({ agentPreset:'poor-agent-router' })`）；
 - 工单、交付、统计都按 `routerSessionId` 归属；「全部」视图可汇总所有工作流；
 - 切换工作流不会污染彼此上下文——这是解决「所有工作塞一个会话」的答案。
 
@@ -300,7 +300,7 @@ v1 的缺口是「删除/移动/覆盖已有文件」没有硬拦截，全靠 pe
 
 ## 11. 前台界面（Web 半）
 
-单一面板（sidebar id `super-agent`，order 12），左右两栏：
+单一面板（sidebar id `poor-agent`，order 12），左右两栏：
 
 ### 左：对话
 
@@ -372,7 +372,7 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
 
 ### 安装
 
-1. 从 GitHub 源安装：`dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v2.3.0"`（需本机 PATH 有 git；也可下载 Releases 里的 `dsh-poor-agent-2.3.0.tgz` 用绝对路径安装；开发时选「安装本地 bundle」指向本仓库根目录）；
+1. 从 GitHub 源安装：`dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.0"`（需本机 PATH 有 git；也可下载 Releases 里的 `dsh-poor-agent-2.3.0.tgz` 用绝对路径安装；开发时选「安装本地 bundle」指向本仓库根目录）；
 2. 重启 DSH（Host 半改动必须）；刷新页面；
 3. 新建会话 → 预设选「Poor Agent 主控（Router）」；
 4. 侧栏打开「Poor Agent」前台，首次发消息会自动绑定该会话。
@@ -380,15 +380,15 @@ RPC 走 DSH 官方 Connection 通道（`connection.fetch.register` + `connection
 ### 配置（bundle 行）
 
 ```yaml
-- id: super-agent-router-top          # host 行（注册前台状态 RPC）
+- id: poor-agent-router-top          # host 行（注册前台状态 RPC）
   name: 'dsh-poor-agent'
   config: { role: host }
 
-- id: super-agent-router-preset       # 预设声明
+- id: poor-agent-router-preset       # 预设声明
   name: '@deepseek-ai/dsh-agent-preset'
   config:
-    id: super-agent-router
-    plugins: [ { id: super-agent, name: 'dsh-poor-agent',
+    id: poor-agent-router
+    plugins: [ { id: poor-agent, name: 'dsh-poor-agent',
                  config: { role: router, maxWorkers: 5, wakeMergeMs: 3000, wakeFastMs: 800 } } ]
 ```
 
@@ -469,7 +469,7 @@ headless 对照实验（内部实验，4+1 个任务 × 2 组 × 2 重复）：
 
 - **许可证**：MIT。仓库根有 `LICENSE`，`package.json` 已声明 `license: "MIT"`，版权行 `Copyright (c) 2026 RedPig-yj`。
 - **仓库结构**：本仓库根即插件根。npm 包只带 `index.js`、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`README.md`、`README.zh-CN.md`、`docs/ARCHITECTURE.md`、`docs/AUDIT-v2.1.6.md`（见 `package.json` 的 `files`）；`test/` 留在仓库但不进 npm 包。
-- **命名**：对外名 Poor Agent，npm 包名 `dsh-poor-agent`；`dsh.bundle.patch` 与 `dsh.client` 声明保持不变。存储目录仍为 `~/.dsh/super-agent`，这是已安装用户的兼容约定，不随改名迁移。
-- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `2.3.0`。
+- **命名**：对外名 Poor Agent，npm 包名 `dsh-poor-agent`；`dsh.bundle.patch` 与 `dsh.client` 声明保持不变。存储目录仍为 `~/.dsh/poor-agent`，这是已安装用户的兼容约定，不随改名迁移。
+- **发布坐标**：`https://github.com/RedPig-yj/dsh-poor-agent`，版本 `3.0.0`。
 - **贡献**：先跑 `npm test` 全绿；改 Host 逻辑需补对应 harness 测试（`test/host.mjs` 的 fake ctx 模式可直接复用）。
 - **敏感信息**：仓库内不要带 `.credentials.yaml`、`~/.dsh` 数据、实验过程日志（`.dsh-restore`、`runs/`、`client-log.jsonl`）。

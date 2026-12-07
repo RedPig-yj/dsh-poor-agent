@@ -7,6 +7,54 @@
 
 暂无。
 
+## [3.0.0] - 2026-12-07
+
+### Breaking
+
+- Renamed the whole plugin from super-agent to poor-agent: package `dsh-poor-agent`, patch ids
+  `poor-agent-host` / `poor-agent-worker-preset` / `poor-agent-router-preset`, presets `poor-agent-worker` /
+  `poor-agent-router`, state directory `.dsh/poor-agent`, RPC `/api/dsh-poor-agent/state`, HTTP
+  `/poor-agent/api/state`, localStorage prefix `dsh.poor-agent.*` (drafts and the canvas reset once).
+- Approval protocol extended: `ops-answer` accepts `overrideCommand`; new `ticket-close`; `capability-answer`
+  decisions are written to the approval history.
+
+### Added
+
+- Destructive-command guard now hooks `tools/pre-execute`, covering `pwsh` / `bash` / `powershell` regardless of the
+  `exec.args` shape (`ARG_KEYS` + `argsText/execArgs` fallback); every decision is written to `guard.log`.
+- Waived mode switch ("审批：开启 / 已放权"): destructive commands run without a card but every waived action is recorded.
+- Ticket close: `ticket-close` RPC, ⏹ action with confirmation, optional Worker interrupt, `ticket_closed` /
+  `worker_stopped` phases.
+- Capability decisions always wake the Worker (three-tier path) and are recorded in `approval-history.json`
+  (`kind=capability`) so the destructive-operation record can show them.
+- Approval cards keep a single "审批详情" entry; the dock holds the editable command and the allow / allow-once / reject
+  decisions.
+- Source diff in the approval dock: overwrite/edit show a before/after diff with `+N/-M`; statically analysable shell
+  commands (`Set-Content`, `Out-File`, `Add-Content -Value`) show a diff too, otherwise the target file content.
+- Ticket counters are self-consistent: running / waiting / archived / rest always sum to the "全部（N）" total, and
+  deleting a ticket decreases them.
+- Composer: per-session drafts, image paste with thumbnail and double-click preview, copy button per message.
+
+### Changed
+
+- "审批历史" renamed to "破坏性记录"; the "全部" button embeds the red/green counters and the build marker moved into
+  its tooltip.
+- Worker preset registers `tool-fs.applyPatch` by default (still guarded).
+
+### Fixed
+
+- Destructive shell commands were not detected at all (`exec.args` empty -> every call logged `shell-nonmatch`).
+- The waived-mode switch had no effect (stored under the real session id, compared against the literal `router`).
+- Granting a capability request did not resume the Worker.
+- Running tickets could neither be closed nor deleted.
+- Duplicate pending ops for the same target; missing ticket attribution on history entries.
+- Capability decisions were only written to `phases.jsonl` (audit gap).
+
+### Known gaps
+
+- Session-tree entry point is missing in the Desktop panel.
+- Worker-lost banner, delivery cards outside the delivery panel, and `ticketId=null` on shell pending ops.
+
 ## [2.3.0] - 2026-12-04
 
 与内部版本 2.3.0 对齐。内部 2.1.7 从未单独开源发布，其修复已并入 [2.2.0]，本条目直接从 2.2.0 跳到 2.3.0。
@@ -225,7 +273,10 @@ Worker 会话并行执行，结果自动回流。
   `effects` / `store` / `mandate` / `markdown`），不需要 DSH 运行时。
 - **文档**：中英 README、`docs/ARCHITECTURE.md`（架构与原理）、`docs/PLAN-v2.md`（冻结方案）。
 
-[Unreleased]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v2.1.6...HEAD
+[Unreleased]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v3.0.0
+[2.3.0]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v2.2.0...v2.3.0
+[2.2.0]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v2.1.6...v2.2.0
 [2.1.6]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v2.1.6
 [2.1.5]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v2.1.5
 [2.1.4]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v2.1.4

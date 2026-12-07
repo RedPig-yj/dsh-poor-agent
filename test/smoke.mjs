@@ -64,7 +64,7 @@ async function check(name, fn) {
 }
 
 const { ctx, tools } = makeCtx()
-await plugin.apply(ctx, { role: 'router', maxWorkers: 2, workerPreset: 'super-agent-worker', storeDir })
+await plugin.apply(ctx, { role: 'router', maxWorkers: 2, workerPreset: 'poor-agent-worker', storeDir })
 await check('router registers 12 tools', () => {
   const want = ['ticket_create', 'ticket_send', 'ticket_list', 'ticket_get', 'ticket_close', 'ticket_retry', 'ticket_reuse', 'deliver_file', 'memory_read', 'memory_save', 'write', 'edit']
   const got = [...tools.keys()]
@@ -93,7 +93,7 @@ await check('ticket_create returns T- id and starts worker', () => {
   if (ctx.subagents.started.length !== 1) throw new Error('no activation')
   const spec = ctx.subagents.started[0]
   if (spec.provider !== 'spawn') throw new Error('provider ' + spec.provider)
-  if (spec.agentPreset !== 'super-agent-worker') throw new Error('preset ' + spec.agentPreset)
+  if (spec.agentPreset !== 'poor-agent-worker') throw new Error('preset ' + spec.agentPreset)
   if (spec.maxDepth !== 1) throw new Error('maxDepth ' + spec.maxDepth)
   if (spec.delivery !== 'caller') throw new Error('delivery ' + spec.delivery)
 })

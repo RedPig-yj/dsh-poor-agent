@@ -1,12 +1,12 @@
 # dsh-poor-agent：只插入两个 Agent 预设。
 # Router 预设给主 Session（人手动发起），Worker 预设给每个 Ticket 的独立执行 Session。
-# 插件本体由预设内的 super-agent 条目按角色加载，不需要在宿主层再插一行。
+# 插件本体由预设内的 poor-agent 条目按角色加载，不需要在宿主层再插一行。
 - insert:
     # ---------------------------------------------------------------------------
     # Host：常驻状态接口（connection.fetch，路径 /api/dsh-poor-agent/state），Web 工作台据此实时读数。
     # 不依赖任何 Router/Worker 会话是否已创建。
     # ---------------------------------------------------------------------------
-    - id: super-agent-host
+    - id: poor-agent-host
       name: 'dsh-poor-agent'
       config:
         role: host
@@ -14,10 +14,10 @@
     # Worker：一个 Ticket 一个 Session，独立上下文，可并行。
     # 长命令用后台 job，ticket_report 只记进展，避免占住 Worker 的下一步。
     # ---------------------------------------------------------------------------
-    - id: super-agent-worker-preset
+    - id: poor-agent-worker-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: super-agent-worker
+        id: poor-agent-worker
         name: Poor Agent 执行器（Worker）
         description: Poor Agent 每个工单的独立执行会话，由 Router 自动启动；不要手动选择。
         order: 90
@@ -37,6 +37,8 @@
                 - 破坏性操作护栏：未经工单明确指示，不得删除、移动或重命名项目里已有的文件；「清理/整理/弄干净」类要求默认只做「新增报告 + 列出建议」，不要真的删/移文件。确需删除时只删工单明确点名的路径，并在答复里逐条列出删了什么。
                 - 覆盖已有文件、执行删除/移动类 shell 命令会先被硬护栏拦下并进入「待批准」：收到「DESTRUCTIVE_APPROVAL_REQUIRED」时不要换写法绕过，用 ticket_report(status="waiting", stage="approval", summary="...") 说明要做什么，然后结束本轮等前台批准。
                 - 长命令用后台 job，不要用 sleep 等待。
+                - 交付产物（图片、视频、音频、PDF、压缩包等）必须调用 deliver_file(path=绝对路径)；不要调用 dsh_im_return_file，Worker 会话没有 IM 投递通道。
+                - 写文件优先用 write/edit（在工单 cwd 内可直接写）；用 shell 子进程（python/node）写文件会被工作区沙箱拦住，失败时不要反复重试同一条命令，改用 write 或 ticket_report 说明。
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -52,7 +54,7 @@
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
-              applyPatch: false
+              applyPatch: true
               write: false
               edit: false
           - id: tool-fs-search
@@ -94,7 +96,7 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: super-agent
+          - id: poor-agent
             name: 'dsh-poor-agent'
             config:
               role: worker
@@ -102,10 +104,10 @@
     # Router：用户手动发起的主控 Session。只拆单、派单、汇总，不做重活。
     # 只读文件用于快速核对；命令只做轻量检查，不要长时间等待或替 Worker 干活。
     # ---------------------------------------------------------------------------
-    - id: super-agent-router-preset
+    - id: poor-agent-router-preset
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: super-agent-router
+        id: poor-agent-router
         name: Poor Agent 主控（Router）
         description: Poor Agent 的 Router 会话：把工作拆成工单派给独立 Worker 并行执行，负责汇总与追问；不亲自做重活。
         order: 91
@@ -181,10 +183,10 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: super-agent
+          - id: poor-agent
             name: 'dsh-poor-agent'
             config:
               role: router
               maxWorkers: 5
-              workerPreset: super-agent-worker
+              workerPreset: poor-agent-worker
               wakeMergeMs: 5000

@@ -6,12 +6,22 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useEffect, useMemo, useRef, useState } = React
 
-    const NS = 'super-agent'
-    const PANEL_ID = 'super-agent'
+    const NS = 'poor-agent'
+    const PANEL_ID = 'poor-agent'
     const RPC_ENDPOINT = 'dsh-poor-agent/state'
     const BOARD_POLL_MS = 2000
     const CHAT_POLL_MS = 700
-    const STORAGE_KEY = 'dsh.super-agent.router-session'
+    const STORAGE_KEY = 'dsh.poor-agent.router-session'
+const DRAFT_KEY = 'dsh.poor-agent.draft/'
+function readDraft(sessionId) {
+  try { return window.localStorage.getItem(DRAFT_KEY + (sessionId || '')) ?? '' } catch { return '' }
+}
+function writeDraft(sessionId, value) {
+  try {
+    if (value) window.localStorage.setItem(DRAFT_KEY + (sessionId || ''), value)
+    else window.localStorage.removeItem(DRAFT_KEY + (sessionId || ''))
+  } catch { /* ignore */ }
+}
     const MAX_ROWS = 260
 
     const DICT = {
@@ -42,6 +52,8 @@ window.__ModuleLoader__.load({
         'chat.branch': '在新对话中分支',
         'chat.branchUnavailable': '仅可从已完成轮次的最后一条消息分支',
         'chat.branchFailed': '创建分支失败',
+        'chat.copy': '复制',
+        'chat.copied': '已复制',
         'tree.title': '会话树',
         'tree.root': '当前工作流',
         'tree.turns': '轮次',
@@ -52,6 +64,43 @@ window.__ModuleLoader__.load({
         'tree.annotate': '注释',
         'tree.annotateHint': '单击节点跳转；右键节点或连线写注释。注释只作草稿，不影响定位。',
         'tree.reset': '清除注释',
+  'history.title': '破坏性记录',
+  'history.hint': '单击节点看详情；右键节点或连线写注释；更早的记录按月折叠，点月份展开；回滚只在「整个插件」视图里可用。',
+  'history.foldLabel': '折叠记录',
+  'history.foldUnit': '条',
+  'history.foldMonthUnit': '个月',
+  'history.foldExpand': '展开这个月的记录',
+  'history.foldCollapse': '收起这个月的记录',
+  'history.foldExpandShort': '展开',
+  'history.foldCollapseShort': '收起',
+  'history.yearSuffix': '年',
+  'history.monthSuffix': '月',
+  'history.empty': '还没有破坏性行为记录。',
+  'history.scrollLatest': '滚到最新一条',
+  'history.detail': '详情',
+  'history.rolledBack': '已回滚',
+  'history.time': '时间',
+  'history.path': '文件',
+  'history.command': '命令',
+  'history.ticket': '工单',
+  'history.agent': '会话',
+  'history.backupSize': '备份大小',
+  'history.noBackup': '该记录没有可回滚的备份（命令类操作无法快照文件）。',
+  'history.rollback': '回滚到该操作前',
+  'history.nodeApproved': '已批准',
+  'history.nodeUnapproved': '未批准',
+  'history.nodeQueued': '排队中',
+  'history.nodeUnknown': '状态未知',
+  'history.legendApproved': '橙色：已批准',
+  'history.legendUnapproved': '白色：未批准',
+  'history.legendQueued': '淡黄：排队中',
+  'history.legendUnknown': '灰色：状态未知',
+  'history.nodeUnknown': '历史记录',
+  'history.kind.rollback': '回滚记录',
+  'history.kind.overwrite': '覆盖文件',
+  'history.kind.edit': '编辑文件',
+  'history.kind.shell': '破坏性命令',
+  'history.kind.capability': '能力申请',
         'files.title': 'Poor Agent 交付的文件',
         'files.capsule': '交付文件',
         'files.close': '收起',
@@ -94,6 +143,9 @@ window.__ModuleLoader__.load({
         'ticket.delete': '删除工单',
 'ticket.deleteConfirm': '删除这张工单？只从看板移除记录，Worker 会话本身不会被断开。',
 'ticket.deleteBlocked': 'Worker 仍在运行，先关闭工单再删除。',
+        'ticket.close': '关闭工单（可同时停止 Worker）',
+        'ticket.closeConfirm': '关闭这张工单并停止 Worker？',
+        'ticket.closeDone': '关闭',
         'ticket.deleteFailed': '删除失败',
         'ticket.retry': '重试',
         'ticket.retryConfirm': '用原任务说明重新启动一个 Worker？',
@@ -122,10 +174,14 @@ window.__ModuleLoader__.load({
         'capability.writableDir': '可写目录',
         'capability.fullAccess': '完全访问',
         'ops.title': '破坏性操作待批准',
+        'ops.detail': '审批详情',
         'ops.allow': '允许一次',
         'ops.deny': '拒绝',
         'ops.kindShell': '删除/移动命令',
         'ops.kindOverwrite': '覆盖已有文件',
+        'owner.workflow': '工作流',
+        'owner.ticket': '工单',
+        'owner.noTicket': '主控直接操作（无工单）',
         'preset.router': 'Router 权限',
         'preset.worker': '本 Worker 权限',
         'error.action': '操作失败',
@@ -231,6 +287,8 @@ window.__ModuleLoader__.load({
         'chat.branch': 'Branch in new conversation',
         'chat.branchUnavailable': 'Branch is available from a completed turn\'s last message only',
         'chat.branchFailed': 'Failed to branch',
+        'chat.copy': 'Copy',
+        'chat.copied': 'Copied',
         'tree.title': 'Session tree',
         'tree.root': 'Current workflow',
         'tree.turns': 'Turns',
@@ -241,6 +299,43 @@ window.__ModuleLoader__.load({
         'tree.annotate': 'Note',
         'tree.annotateHint': 'Click a node to jump; right-click a node or line to write a note. Notes are drafts and never change where clicks jump to.',
         'tree.reset': 'Clear notes',
+  'history.title': 'Destructive records',
+  'history.hint': 'Click a node for details; right-click a node or line to add a note. Older records fold by month — click a month to expand. Rollback is only available in the whole-plugin view.',
+  'history.foldLabel': 'Folded records',
+  'history.foldUnit': ' items',
+  'history.foldMonthUnit': ' mo',
+  'history.foldExpand': 'Expand this month',
+  'history.foldCollapse': 'Collapse this month',
+  'history.foldExpandShort': 'Expand',
+  'history.foldCollapseShort': 'Collapse',
+  'history.yearSuffix': '',
+  'history.monthSuffix': '',
+  'history.empty': 'No destructive actions recorded yet.',
+  'history.scrollLatest': 'Scroll to latest',
+  'history.detail': 'Details',
+  'history.rolledBack': 'Rolled back',
+  'history.time': 'Time',
+  'history.path': 'File',
+  'history.command': 'Command',
+  'history.ticket': 'Ticket',
+  'history.agent': 'Agent',
+  'history.backupSize': 'Backup size',
+  'history.noBackup': 'This record has no backup to roll back to (command actions cannot snapshot files).',
+  'history.rollback': 'Roll back to before this action',
+  'history.nodeApproved': 'Approved',
+  'history.nodeUnapproved': 'Unapproved',
+  'history.nodeQueued': 'Queued',
+  'history.nodeUnknown': 'Unknown',
+  'history.legendApproved': 'Orange: approved',
+  'history.legendUnapproved': 'White: unapproved',
+  'history.legendQueued': 'Pale yellow: queued',
+  'history.legendUnknown': 'Gray: unknown state',
+  'history.nodeUnknown': 'Historic',
+  'history.kind.rollback': 'Rollback record',
+  'history.kind.overwrite': 'Overwrite file',
+  'history.kind.edit': 'Edit file',
+  'history.kind.shell': 'Destructive command',
+  'history.kind.capability': 'Capability request',
         'files.title': 'Files delivered by Poor Agent',
         'files.capsule': 'Files',
         'files.close': 'Close',
@@ -283,6 +378,9 @@ window.__ModuleLoader__.load({
         'ticket.delete': 'Delete ticket',
         'ticket.deleteConfirm': 'Delete this ticket? It only removes the board record; the worker session is left untouched.',
         'ticket.deleteBlocked': 'Worker is still running; close the ticket before deleting',
+        'ticket.close': 'Close ticket (stops the worker)',
+        'ticket.closeConfirm': 'Close this ticket and stop its worker?',
+        'ticket.closeDone': 'Close',
         'ticket.deleteFailed': 'Delete failed',
         'ticket.retry': 'Retry',
         'ticket.retryConfirm': 'Restart a worker with the same brief?',
@@ -311,10 +409,14 @@ window.__ModuleLoader__.load({
         'capability.writableDir': 'Writable folder',
         'capability.fullAccess': 'Full access',
         'ops.title': 'Destructive operation awaiting approval',
+        'ops.detail': 'Approval details',
         'ops.allow': 'Allow once',
         'ops.deny': 'Deny',
         'ops.kindShell': 'Delete/move command',
         'ops.kindOverwrite': 'Overwrite existing file',
+        'owner.workflow': 'Workflow',
+        'owner.ticket': 'Ticket',
+        'owner.noTicket': 'Router direct (no ticket)',
         'preset.router': 'Router permissions',
         'preset.worker': 'This worker',
         'error.action': 'Action failed',
@@ -397,7 +499,7 @@ window.__ModuleLoader__.load({
       },
     }
 
-    // 统一状态色：进行中蓝 / 已完成绿 / 已归档灰 / 报错失败红 / 待审批黄。
+    // 统一状态色：进行中黄 / 已完成绿 / 已归档灰 / 报错失败红 / 待审批黄。
     // 工单区、工作流统计、审批卡与能力申请卡全部从这里取色，避免两处口径漂移。
     const DOT = {
       active: 'var(--dsw-alias-state-info, #3b82f6)',
@@ -464,6 +566,47 @@ window.__ModuleLoader__.load({
       if (Number.isNaN(date.getTime())) return ''
       const pad = (n) => String(n).padStart(2, '0')
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+    }
+
+    /** 破坏性记录的分月折叠：早于「当前月往回数 N 个月」的记录按月折叠。 */
+    const HISTORY_FOLD_MONTHS = 2
+
+    function historyMonthKey(value) {
+      if (!value) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return ''
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+    }
+
+    /** 折叠边界：例如 12 月时是 10 月 1 日 00:00（与当天几号无关）。 */
+    function historyFoldCutoff(now = new Date()) {
+      return new Date(now.getFullYear(), now.getMonth() - HISTORY_FOLD_MONTHS, 1).getTime()
+    }
+
+    /** 把早于折叠边界的记录按「年 → 月」分组：{ cutoff, years: [{ year, count, months: [{ key, count, ids }] }] }（从旧到新）。 */
+    function historyFoldGroups(entries, now = new Date()) {
+      const cutoff = historyFoldCutoff(now)
+      const byYear = new Map()
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        const time = Date.parse(entry && entry.at)
+        if (!Number.isFinite(time) || time >= cutoff) continue
+        const key = historyMonthKey(entry.at)
+        if (!key) continue
+        const year = key.slice(0, 4)
+        if (!byYear.has(year)) byYear.set(year, new Map())
+        const months = byYear.get(year)
+        if (!months.has(key)) months.set(key, [])
+        months.get(key).push(entry.id)
+      }
+      const years = [...byYear.entries()]
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+        .map(([year, months]) => {
+          const list = [...months.entries()]
+            .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+            .map(([key, ids]) => ({ key, count: ids.length, ids }))
+          return { year, count: list.reduce((sum, month) => sum + month.count, 0), months: list }
+        })
+      return { cutoff, years }
     }
 
     function blocksText(content) {
@@ -640,8 +783,34 @@ window.__ModuleLoader__.load({
     .sa-tree-capsule:hover { color:var(--dsw-alias-label-primary,#18181b); background:var(--dsw-alias-bg-layer-2,#f4f4f5); }
     .sa-tree-capsule svg { width:16px; height:16px; flex:none; }
     .sa-tree-overlay { position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; background:rgba(15,23,42,.42); padding:24px; }
-    .sa-tree-card { width:min(880px,94vw); height:min(620px,86vh); display:flex; flex-direction:column; border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-border-l2,#e5e7eb); box-shadow:0 24px 64px rgba(0,0,0,.28); overflow:hidden; }
+    .sa-chatops { margin:6px 12px 0; padding:4px 10px; font-size:12px; border-radius:999px; border:1px solid #f59e0b; background:#fffbeb; color:#b45309; align-self:flex-start; cursor:pointer; }
+      .sa-capsule-approve { cursor:pointer; border:1px solid #f59e0b; color:#b45309; background:#fffbeb; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+    .sa-errx { flex:none; border:0; background:transparent; color:inherit; cursor:pointer; font-size:14px; line-height:1; padding:0 2px; opacity:.7; }
+    .sa-dock-overlay { position:fixed; inset:0; z-index:95; display:flex; align-items:center; justify-content:center; background:rgba(15,23,42,.42); }
+    .sa-dock { width:min(560px,92vw); max-height:78vh; overflow:auto; background:var(--dsw-alias-bg-overlay,#fff); color:var(--dsw-alias-label-primary,#111); border-radius:10px; box-shadow:0 18px 50px rgba(15,23,42,.28); padding:12px; z-index:90; }
+    .sa-dock-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
+    .sa-dock-title { font-weight:600; font-size:13px; }
+    .sa-dock-sub { margin:8px 0 2px; font-size:12px; font-weight:600; opacity:.9; word-break:break-all; }
+.sa-dock-code { margin:6px 0; padding:8px; border-radius:6px; background:var(--dsw-alias-bg-base,#f8f8f8); font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px; line-height:1.45; white-space:pre; overflow:auto; max-height:220px; }
+    .sa-dock-code .d-del { background:#fef2f2; color:#b91c1c; }
+    .sa-dock-code .d-add { background:#f0fdf4; color:#15803d; }
+    .sa-history-overlay { position:fixed; inset:0; z-index:85; display:flex; align-items:center; justify-content:center; background:rgba(15,23,42,.42); }
+    .sa-history-card { position:relative; width:min(900px,94vw); max-height:86vh; overflow:auto; background:var(--dsw-alias-bg-overlay,#fff); color:var(--dsw-alias-label-primary,#111); border-radius:12px; box-shadow:0 22px 60px rgba(15,23,42,.3); padding:14px; }
+    .sa-history-head { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
+    .sa-history-title { font-weight:600; font-size:14px; margin-right:6px; }
+    .sa-history-hint { font-size:11px; color:var(--dsw-alias-label-secondary,#6b7280); margin-bottom:8px; }
+    .sa-history-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
+    .sa-history-list { display:flex; flex-direction:column; gap:2px; border-left:2px solid #e5e7eb; padding-left:10px; }
+    .sa-history-node { display:flex; align-items:center; gap:6px; padding:4px 6px; border-radius:6px; cursor:pointer; }
+    .sa-history-node:hover { background:var(--dsw-alias-bg-base,#f3f4f6); }
+    .sa-history-dot { width:9px; height:9px; border-radius:50%; flex:none; }
+    .sa-history-text { font-size:12px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .sa-history-note { font-size:11px; color:#b45309; }
+    .sa-history-detail { position:absolute; bottom:12px; right:12px; width:min(380px,52%); max-height:52%; overflow:auto; z-index:6; box-shadow:0 8px 24px rgba(15,23,42,.18); background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-border-l1,#e5e7eb); border-radius:10px; padding:10px; box-shadow:0 10px 30px rgba(15,23,42,.14); }
+    .sa-confirm { position:absolute; inset:0; background:rgba(15,23,42,.5); display:flex; flex-direction:column; justify-content:center; align-items:center; gap:8px; border-radius:12px; padding:20px; }    .sa-tree-card { width:min(880px,94vw); height:min(620px,86vh); display:flex; flex-direction:column; border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-border-l2,#e5e7eb); box-shadow:0 24px 64px rgba(0,0,0,.28); overflow:hidden; }
     .sa-tree-head { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--dsw-alias-border-l2,#e5e7eb); font-size:13px; font-weight:600; }
+    .sa-tree-title { font-weight:600; font-size:13px; }
+    .sa-tree-time { font-size:9.5px; fill:var(--dsw-alias-label-tertiary,#9ca3af); }
     .sa-tree-head .sa-tree-hint { font-size:11px; font-weight:400; color:var(--dsw-alias-label-tertiary,#9ca3af); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .sa-tree-close { border:0; background:transparent; color:var(--dsw-alias-label-tertiary,#9ca3af); cursor:pointer; font-size:16px; line-height:1; }
     .sa-tree-body { position:relative; flex:1; min-height:0; overflow:auto; background:var(--dsw-alias-bg-layer-2,#fafafa); }
@@ -655,8 +824,21 @@ window.__ModuleLoader__.load({
     .sa-tree-svg .sa-tree-node:hover circle { fill:var(--dsw-alias-state-business-secondary,#dbeafe); }
     .sa-tree-svg .sa-tree-label { font-size:10.5px; fill:var(--dsw-alias-label-secondary,#6b7280); pointer-events:none; user-select:none; }
     .sa-tree-svg .sa-tree-note { font-size:10px; fill:#b45309; cursor:pointer; }
-    .sa-tree-svg .sa-tree-note-hit { fill:transparent; cursor:pointer; }
-    .sa-tree-tip { position:absolute; z-index:5; max-width:420px; padding:7px 9px; border-radius:8px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-border-l2,#e5e7eb); box-shadow:0 8px 24px rgba(0,0,0,.14); font-size:11.5px; color:var(--dsw-alias-label-primary,#18181b); pointer-events:none; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; text-align:left; }
+    .sa-tree-svg .sa-opcmd { width:100%; box-sizing:border-box; padding:6px 8px; border:1px solid var(--dsw-alias-border-light,#d0d5dd); border-radius:6px; background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-primary,#1f2329); font:12px/1.45 ui-monospace,Consolas,monospace; resize:vertical; }
+      .sa-tree-note-hit { fill:transparent; cursor:pointer; }
+    .sa-tree-legend { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:0 12px 8px; font-size:11px; color:var(--dsw-alias-label-secondary,#6b7280); }
+    .sa-tree-legend i { width:9px; height:9px; border-radius:50%; border:2px solid transparent; display:inline-block; margin-right:4px; vertical-align:middle; box-sizing:border-box; }
+    .sa-tree-folds { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 12px 8px; }
+    .sa-tree-folds-label { font-size:11px; color:var(--dsw-alias-label-tertiary,#9ca3af); }
+    .sa-tree-fold { display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border-radius:999px; border:1px dashed var(--dsw-alias-border-l2,#d4d4d8); background:var(--dsw-alias-bg-layer-1,#fff); color:var(--dsw-alias-label-secondary,#52525b); font-size:11.5px; cursor:pointer; }
+    .sa-tree-fold:hover { border-color:var(--dsw-alias-border-l3,#a1a1aa); }
+    .sa-tree-fold.on { border-style:solid; border-color:#f97316; color:#c2410c; background:#fff7ed; }
+    .sa-tree-fold-caret { font-size:9px; opacity:.8; }
+    .sa-tree-foldmonths { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:0 12px 8px 26px; }
+    .sa-tree-month { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border-radius:999px; border:1px solid var(--dsw-alias-border-l2,#e4e4e7); background:transparent; color:var(--dsw-alias-label-secondary,#52525b); font-size:11px; cursor:pointer; }
+    .sa-tree-month:hover { border-color:var(--dsw-alias-border-l3,#a1a1aa); }
+    .sa-tree-month.on { border-color:#f97316; color:#c2410c; background:#fff7ed; }
+    .sa-tree-tip { pointer-events:none; position:absolute; z-index:5; max-width:420px; padding:7px 9px; border-radius:8px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-border-l2,#e5e7eb); box-shadow:0 8px 24px rgba(0,0,0,.14); font-size:11.5px; color:var(--dsw-alias-label-primary,#18181b); pointer-events:none; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; text-align:left; }
     .sa-tree-tip .sa-tree-tip-idx { color:var(--dsw-alias-label-tertiary,#9ca3af); margin-bottom:2px; }
     .sa-tree-editor { position:absolute; z-index:6; display:flex; gap:6px; align-items:center; padding:6px; border-radius:8px; background:var(--dsw-alias-bg-layer-1,#fff); border:1px solid var(--dsw-alias-state-business-primary,#2563eb); box-shadow:0 10px 28px rgba(0,0,0,.16); }
     .sa-tree-editor input { width:200px; height:24px; border:0; outline:none; font-size:12px; background:transparent; color:var(--dsw-alias-label-primary,#18181b); }
@@ -718,6 +900,13 @@ window.__ModuleLoader__.load({
       .sa-drop { position:absolute; left:10px; right:10px; top:10px; bottom:10px; display:flex; align-items:center; justify-content:center; border:2px dashed var(--dsw-alias-brand-primary,#2563eb); border-radius:12px; background:var(--dsw-alias-brand-primary-weak,rgba(37,99,235,.08)); color:var(--dsw-alias-label-primary,#111827); font-size:13px; pointer-events:none; z-index:5; }
       .sa-staged { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:2px 0; }
       .sa-staged .sa-chip { display:inline-flex; align-items:center; gap:4px; max-width:300px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+      .sa-staged .sa-chip-name { overflow:hidden; text-overflow:ellipsis; }
+      .sa-staged .sa-chip-img img { width:22px; height:22px; object-fit:cover; border-radius:4px; display:block; }
+      .sa-copy { align-self:flex-start; border:none; background:transparent; color:var(--dsw-alias-label-secondary,#9b9b9b); cursor:pointer; font-size:11px; line-height:1.4; padding:2px 2px; opacity:.7; }
+      .sa-copy:hover { opacity:1; color:var(--dsw-alias-label-primary,#3b3b3b); }
+      .sa-imagepreview { position:fixed; inset:0; z-index:1200; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:rgba(15,17,21,.82); cursor:zoom-out; }
+      .sa-imagepreview img { max-width:86vw; max-height:82vh; border-radius:10px; box-shadow:0 12px 40px rgba(0,0,0,.45); cursor:default; background:#fff; }
+      .sa-imagepreview-name { color:#e5e7eb; font-size:12px; max-width:80vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .sa-chip-x { border:none; background:transparent; color:var(--dsw-alias-label-secondary,#6b7280); cursor:pointer; font-size:13px; line-height:1; padding:0; }
       .sa-filebar { position:relative; display:inline-flex; align-items:center; }
       .sa-filecapsule { display:inline-flex; align-items:center; gap:6px; font-size:11px; line-height:1; padding:5px 10px; border-radius:999px; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); background:var(--dsw-alias-bg-layer-2,#f3f4f6); color:var(--dsw-alias-label-secondary,#4b5563); cursor:pointer; }
@@ -764,11 +953,11 @@ window.__ModuleLoader__.load({
       .sa-input { width:100%; box-sizing:border-box; resize:none; min-height:64px; max-height:180px; padding:10px 12px; font:inherit; font-size:13px; line-height:1.5; border-radius:10px; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); background:var(--dsw-alias-bg-base,#fff); color:inherit; outline:none; }
       .sa-input:focus { border-color:var(--dsw-alias-brand-primary,#3b82f6); }
       .sa-actions { display:flex; align-items:center; gap:8px; }
-      .sa-btn { font-size:12px; padding:6px 14px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); background:var(--dsw-alias-bg-base,#fff); color:inherit; cursor:pointer; }
-      .sa-btn.primary { background:var(--dsw-alias-brand-primary,#2563eb); border-color:var(--dsw-alias-brand-primary,#2563eb); color:#fff; }
+      .sa-btn { font-size:12px; padding:6px 14px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); background:var(--dsw-alias-bg-layer-2,#f3f4f6); color:var(--dsw-alias-label-primary,#1f2937); cursor:pointer; }
+      .sa-btn.primary { background:#2563eb; border-color:#2563eb; color:#fff; }
       .sa-btn:disabled { opacity:.5; cursor:default; }
       .sa-btn:hover { background:var(--dsw-alias-bg-layer-2,#f3f4f6); }
-      .sa-btn.primary { background:var(--dsw-alias-brand-primary,#2563eb); border-color:transparent; color:var(--dsw-alias-brand-primary-fg,#fff); }
+      .sa-btn.primary { background:#2563eb; border-color:#2563eb; color:#fff; }
       .sa-btn.primary:disabled, .sa-btn:disabled { opacity:.55; cursor:not-allowed; }
       .sa-spacer { flex:1; }
       .sa-hint { font-size:11px; color:var(--dsw-alias-label-secondary,#6b7280); }
@@ -793,6 +982,8 @@ window.__ModuleLoader__.load({
       .sa-ticket-del:hover { color:var(--dsw-alias-state-danger,#dc2626); background:var(--dsw-alias-bg-layer-2,#f3f4f6); }
       .sa-ticket-del:disabled { opacity:.35; cursor:not-allowed; }
       .sa-ticket-retry { flex:none; border:none; background:transparent; color:var(--dsw-alias-label-secondary,#9ca3af); font-size:15px; line-height:1; padding:2px 4px; border-radius:6px; cursor:pointer; }
+.sa-ticket-close { flex:none; border:1px solid var(--dsw-alias-border-l1,#e5e7eb); background:transparent; color:var(--dsw-alias-label-secondary,#9ca3af); font-size:11px; line-height:1; padding:3px 6px; border-radius:6px; cursor:pointer; }
+.sa-ticket-close:hover { color:#b45309; border-color:#f59e0b; background:rgba(245,158,11,.08); }
       .sa-ticket-retry:hover { color:var(--dsw-alias-brand-primary,#2563eb); background:var(--dsw-alias-bg-layer-2,#f3f4f6); }
       .sa-mandate { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:2px 0 8px; font-size:11px; }
       .sa-mandate-badge { padding:1px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2,#f3f4f6); color:var(--dsw-alias-label-secondary,#6b7280); font-weight:600; }
@@ -816,11 +1007,22 @@ window.__ModuleLoader__.load({
       .sa-wf-stat { flex:none; display:inline-flex; align-items:center; gap:5px; font-size:10px; line-height:1; color:var(--dsw-alias-label-secondary,#6b7280); }
       .sa-wf-stat-item { display:inline-flex; align-items:center; gap:2px; }
       .sa-wf-dot { width:7px; height:7px; border-radius:50%; display:inline-block; }
-      .sa-ticket-tools { display:flex; align-items:center; gap:6px; margin:4px 0 2px; }
+      .sa-allbtn-body { display:inline-flex; align-items:center; gap:8px; }
+      .sa-allbtn .sa-wf-stat { color:inherit; margin-left:2px; }
+      .sa-allbtn .sa-wf-dot { width:6px; height:6px; }
+      .sa-ticket-tools { display:flex; align-items:center; gap:6px; margin:4px 0 2px; flex-wrap:wrap; }
       .sa-wf-tag { max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .sa-wf-toggle { border:1px dashed var(--dsw-alias-border-l2,#d1d5db); background:transparent; border-radius:7px; font-size:10.5px; padding:1px 6px; color:var(--dsw-alias-label-secondary,#6b7280); cursor:pointer; }
       .sa-wf-toggle:hover { color:var(--dsw-alias-brand-primary,#2563eb); border-color:var(--dsw-alias-brand-primary,#2563eb); }
       .sa-wf-new { border:none; background:transparent; color:var(--dsw-alias-brand-primary,#2563eb); font-size:13px; line-height:1; cursor:pointer; padding:1px 3px; }
+      .sa-wf-spin { flex:none; width:13px; height:13px; color:var(--dsw-alias-label-tertiary,#9ca3af); }
+      .sa-wf-spin-motion { transform-origin:center center; animation:sa-wf-spin-rotate 1.5s linear infinite; }
+      .sa-wf-spin-track, .sa-wf-spin-arc { fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; }
+      .sa-wf-spin-track { opacity:0.25; }
+      .sa-wf-spin-arc { stroke-dasharray:12,150; animation:sa-wf-spin-dash 1.5s ease-in-out infinite; }
+      @keyframes sa-wf-spin-rotate { 100% { transform:rotate(360deg); } }
+      @keyframes sa-wf-spin-dash { 0% { stroke-dasharray:12,150; stroke-dashoffset:0; } 50% { stroke-dasharray:24,150; stroke-dashoffset:-6; } 100% { stroke-dasharray:12,150; stroke-dashoffset:0; } }
+      @media (prefers-reduced-motion: reduce) { .sa-wf-spin-motion, .sa-wf-spin-arc { animation:none; } .sa-wf-spin-arc { stroke-dasharray:18,150; stroke-dashoffset:-3; } }
       .sa-preset-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
       .sa-meta-label { font-size:11px; color:var(--dsw-alias-label-secondary,#6b7280); }
       .sa-preset-row .sa-select { max-width:150px; }
@@ -832,7 +1034,7 @@ window.__ModuleLoader__.load({
       .sa-summary { font-size:12px; line-height:1.55; white-space:pre-wrap; word-break:break-word; margin:6px 0; }
       .sa-report { font-size:11px; line-height:1.5; color:var(--dsw-alias-label-secondary,#4b5563); white-space:pre-wrap; border-left:2px solid var(--dsw-alias-border-l1,rgba(0,0,0,.1)); padding-left:8px; margin:6px 0; }
       .sa-empty { padding:20px; font-size:12px; color:var(--dsw-alias-label-secondary,#6b7280); text-align:center; }
-      .sa-error { margin:8px 16px; padding:8px 10px; border-radius:8px; font-size:12px; background:var(--dsw-alias-state-danger-weak,rgba(185,28,28,.08)); color:var(--dsw-alias-state-danger,#b91c1c); }
+      .sa-error { display:flex; align-items:flex-start; gap:8px; margin:8px 16px; padding:8px 10px; border-radius:8px; font-size:12px; background:var(--dsw-alias-state-danger-weak,rgba(185,28,28,.08)); color:var(--dsw-alias-state-danger,#b91c1c); }
       .sa-select { font-size:11px; padding:2px 4px; border-radius:6px; border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); background:var(--dsw-alias-bg-base,#fff); color:inherit; }
       .sa-approval { border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); border-radius:8px; padding:6px 8px; margin:6px 0; background:var(--dsw-alias-bg-base,#fff); }
       .sa-approval-head { display:flex; align-items:center; gap:6px; }
@@ -887,12 +1089,28 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'sa-wf-dot', style: { background: part.color } }), String(part.count))))
     }
 
+    // 与 DSH 会话列表「进行中」同款旋转圆圈：淡轨道 + 伸缩弧，1.5s 一圈。
+    function WorkflowSpinner({ label }) {
+      return h('svg', {
+        className: 'sa-wf-spin',
+        viewBox: '0 0 24 24',
+        width: 13,
+        height: 13,
+        role: 'img',
+        'aria-label': label || '运行中',
+      },
+      h('g', { className: 'sa-wf-spin-motion' },
+        h('circle', { className: 'sa-wf-spin-track', cx: 12, cy: 12, r: 9.5 }),
+        h('circle', { className: 'sa-wf-spin-arc', cx: 12, cy: 12, r: 9.5 })))
+    }
+
     function TicketCard(props) {
       const { ticket, t, ctx } = props
       const [open, setOpen] = useState(false)
       const [reuse, setReuse] = useState(false)
       const [reuseTitle, setReuseTitle] = useState('')
       const [reuseBrief, setReuseBrief] = useState('')
+      const [confirming, setConfirming] = useState('')
       const group = ticket.stageGroup || 'working'
       const tone = ticketDot(ticket)
       const reports = Array.isArray(ticket.reports) ? ticket.reports.slice().reverse() : []
@@ -913,17 +1131,37 @@ window.__ModuleLoader__.load({
         props.workflow ? h('span', { className: 'sa-badge sa-wf-tag', title: props.workflow }, props.workflow) : null,
         h('span', { className: 'sa-badge', style: { color: tone } }, t(`group.${group}`)),
         h('span', { className: 'sa-badge' }, ticket.stage || '—'),
+        (props.ops && props.ops.length)
+          ? h('button', {
+            className: 'sa-badge sa-capsule-approve',
+            title: '该工单有待审批的破坏性操作，点开查看详情',
+            onClick: (event) => { event.stopPropagation(); props.onOps?.(props.ops[0]) },
+          }, `待审批 ${props.ops.length}`)
+          : null,
         h('span', { className: 'sa-spacer' }),
         canRetry
-          ? h('button', {
-            className: 'sa-ticket-retry',
-            title: t('ticket.retry'),
-            onClick: (event) => {
-              event.stopPropagation()
-              if (!window.confirm(t('ticket.retryConfirm'))) return
-              void props.act('ticket-retry', { ticketId: ticket.id })
-            },
-          }, '↻')
+          ? (confirming === 'retry'
+            ? [
+              h('button', { key: 'ok', className: 'sa-ticket-retry', title: t('ticket.retryConfirm'), onClick: (event) => { event.stopPropagation(); setConfirming(''); void props.act('ticket-retry', { ticketId: ticket.id }) } }, '确认'),
+              h('button', { key: 'no', className: 'sa-ticket-retry', title: '', onClick: (event) => { event.stopPropagation(); setConfirming('') } }, '取消'),
+            ]
+            : h('button', {
+              className: 'sa-ticket-retry',
+              title: t('ticket.retry'),
+              onClick: (event) => { event.stopPropagation(); setConfirming('retry') },
+            }, '↻'))
+          : null,
+        active
+          ? (confirming === 'close'
+            ? [
+              h('button', { key: 'ok', className: 'sa-ticket-close', title: t('ticket.closeConfirm'), onClick: (event) => { event.stopPropagation(); setConfirming(''); void props.act('ticket-close', { ticketId: ticket.id, status: 'dropped', stopWorker: true }) } }, t('ticket.closeDone')),
+              h('button', { key: 'no', className: 'sa-ticket-close', title: '', onClick: (event) => { event.stopPropagation(); setConfirming('') } }, '取消'),
+            ]
+            : h('button', {
+              className: 'sa-ticket-close',
+              title: t('ticket.close'),
+              onClick: (event) => { event.stopPropagation(); setConfirming('close') },
+            }, '⏹'))
           : null,
         h('button', {
           className: 'sa-ticket-del',
@@ -932,10 +1170,11 @@ window.__ModuleLoader__.load({
           onClick: (event) => {
             event.stopPropagation()
             if (active) return
-            if (!window.confirm(t('ticket.deleteConfirm'))) return
+            if (confirming !== 'delete') { setConfirming('delete'); return }
+            setConfirming('')
             void props.act('ticket-delete', { ticketId: ticket.id })
           },
-        }, '×')),
+        }, confirming === 'delete' ? '确认删除' : '×')),
         open ? h('div', { className: 'sa-ticket-body' },
           h('div', { className: 'sa-meta' },
             h('span', { className: 'sa-id' }, ticket.id),
@@ -1057,7 +1296,7 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------------
     // 工作树草稿画布：纯前端、存 localStorage，不影响 Router/Worker 的工作流。
-    const CANVAS_KEY = 'dsh.super-agent.canvas.v1'
+    const CANVAS_KEY = 'dsh.poor-agent.canvas.v1'
     const CANVAS_COLORS = ['#2563eb', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#64748b']
     const CANVAS_SIZES = [84, 132, 192]
     const CANVAS_TOOLS = [
@@ -1740,7 +1979,589 @@ window.__ModuleLoader__.load({
     }
 
     /** 对话记录条：右侧固定节距轮次刻度，hover 预览、点击跳转，样式对齐常规会话。 */
-    function ChatRail(props) {
+    // ---- 审批详情 / 审批历史（v2.3.0 重建版） ----
+function diffRows(before, after) {
+  const rawA = String(before ?? '').split('\n')
+  const rawB = String(after ?? '').split('\n')
+  const LIMIT = 1200
+  const a = rawA.length > LIMIT ? rawA.slice(0, LIMIT) : rawA
+  const b = rawB.length > LIMIT ? rawB.slice(0, LIMIT) : rawB
+  const truncated = rawA.length > LIMIT || rawB.length > LIMIT
+  if (a.length * b.length > 400000) {
+    return [...a.map((line) => ({ sign: '-', line })), ...b.map((line) => ({ sign: '+', line })), ...(truncated ? [{ sign: ' ', line: '…（内容过长，仅预览前 1200 行）' }] : [])]
+  }
+  const n = a.length
+  const m = b.length
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+    }
+  }
+  const rows = []
+  let i = 0
+  let j = 0
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { rows.push({ sign: ' ', line: a[i] }); i += 1; j += 1 }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { rows.push({ sign: '-', line: a[i] }); i += 1 }
+    else { rows.push({ sign: '+', line: b[j] }); j += 1 }
+  }
+  while (i < n) { rows.push({ sign: '-', line: a[i] }); i += 1 }
+  while (j < m) { rows.push({ sign: '+', line: b[j] }); j += 1 }
+  return rows
+}
+
+function OpDock(props) {
+  const { dock, t, act, ctx, onClose, tickets, workflowLabels } = props
+  const [busy, setBusy] = useState(false)
+  const op = dock?.op ?? {}
+  const [command, setCommand] = useState(typeof op.command === 'string' ? op.command : '')
+  const time = fmtDateTime(op.at)
+  const title = op.kind === 'shell' ? '破坏性命令' : op.kind === 'tool' ? (op.tool || '工具') : op.kind === 'edit' ? '编辑文件' : '覆盖文件'
+  const ticket = op.ticketId ? (Array.isArray(tickets) ? tickets.find((item) => item.id === op.ticketId) : null) : null
+  const owner = op.ticketId
+    ? `${op.ticketId} · ${op.ticketTitle || (ticket && ticket.title) || ''}`.trim()
+    : t('owner.noTicket')
+  const workflowName = (() => {
+    const sid = op.workflowId && op.workflowId !== 'router' ? op.workflowId : (ticket && ticket.routerSessionId ? ticket.routerSessionId : null)
+    if (!sid || sid === 'router') return t('approvals.scope.router')
+    return (props.workflowLabels && props.workflowLabels[sid]) || `${t('workflow.untitled')} ${String(sid).slice(-6)}`
+  })()
+  const decide = async (decision, commandOverride) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await act('ops-answer', { opId: op.id, decision, ...(typeof commandOverride === 'string' && commandOverride.trim() ? { overrideCommand: commandOverride } : {}) })
+    } finally {
+      setBusy(false)
+      onClose()
+    }
+  }
+  return h('div', { className: 'sa-dock-overlay', onClick: onClose },
+    h('div', { className: 'sa-dock', onClick: (event) => event.stopPropagation() },
+    h('div', { className: 'sa-dock-head' }, h('span', { className: 'sa-dock-title' }, '审批 · ' + title), h('span', { className: 'sa-spacer' }), h('button', { className: 'sa-btn', onClick: onClose }, '关闭')),
+    h('div', { className: 'sa-hint' }, `${t('owner.workflow')}：${workflowName}`),
+    h('div', { className: 'sa-hint', title: owner }, `${t('owner.ticket')}：${owner}`),
+    h('div', { className: 'sa-hint' }, `时间：${time}`),
+    op.path ? h('div', { className: 'sa-hint', style: { wordBreak: 'break-all' } }, `文件：${op.path}`) : null,
+    op.command && op.kind !== 'shell' ? h('div', { style: { margin: '6px 0' } }, h('pre', { className: 'sa-dock-code' }, op.command)) : null,
+    op.kind === 'shell'
+      ? h('div', { style: { margin: '6px 0' } },
+        h('div', { className: 'sa-hint' }, '这条命令会被原样执行；你可以先修改，再批准。'),
+        h('textarea', { className: 'sa-opcmd', rows: 3, spellCheck: false, value: command, onChange: (event) => setCommand(event.target.value) }))
+      : null,
+    (() => {
+      // r33：审批详情默认直接展示源码 —— 覆盖/编辑看改动前后差异，shell 命令看目标文件当前内容。
+      if (op.kind !== 'shell' && (typeof op.before === 'string' || typeof op.after === 'string')) {
+        const rows = diffRows(op.before, op.after)
+        const added = rows.filter((row) => row.sign === '+').length
+        const removed = rows.filter((row) => row.sign === '-').length
+        return h('div', { style: { marginTop: '8px' } },
+          h('div', { className: 'sa-dock-sub' }, '源码对比（改动前 → 改动后，+' + added + ' / -' + removed + '）'),
+          h('pre', { className: 'sa-dock-code', style: { maxHeight: '280px' } }, rows.map((row, idx) => h('div', { key: idx, className: row.sign === '-' ? 'd-del' : row.sign === '+' ? 'd-add' : '' }, row.sign + ' ' + row.line))))
+      }
+      if (typeof op.targetText === 'string' && typeof op.targetAfter === 'string') {
+        const rows = diffRows(op.targetText, op.targetAfter)
+        const added = rows.filter((row) => row.sign === '+').length
+        const removed = rows.filter((row) => row.sign === '-').length
+        return h('div', { style: { marginTop: '8px' } },
+          h('div', { className: 'sa-dock-sub' }, '源码对比（' + String(op.targetPath || '目标文件') + '，+' + added + ' / -' + removed + '）'),
+          h('pre', { className: 'sa-dock-code', style: { maxHeight: '280px' } }, rows.map((row, idx) => h('div', { key: idx, className: row.sign === '-' ? 'd-del' : row.sign === '+' ? 'd-add' : '' }, row.sign + ' ' + row.line))))
+      }
+      if (typeof op.targetText === 'string') {
+        const exhausted = typeof op.targetSize === 'number' && op.targetSize > op.targetText.length
+        return h('div', { style: { marginTop: '8px' } },
+          h('div', { className: 'sa-dock-sub' }, (op.targetExists ? '目标文件当前内容：' : '目标文件尚不存在（将被新建）：') + String(op.targetPath || '')),
+          op.targetText
+            ? h('pre', { className: 'sa-dock-code', style: { maxHeight: '280px' } }, op.targetText + (exhausted ? '\n…（已截断，仅显示前 8000 字节）' : ''))
+            : h('div', { className: 'sa-hint' }, '（空文件）'))
+      }
+      if (op.kind === 'shell') {
+        return h('div', { className: 'sa-hint', style: { marginTop: '8px' } }, '这条命令改的是哪个文件无法静态判定；批准后按上框里的命令原样执行。')
+      }
+      return null
+    })(),
+    h('div', { className: 'sa-approval-head', style: { marginTop: '10px' } },
+      h('span', { className: 'sa-spacer' }),
+      op.kind === 'shell'
+        ? h('span', null,
+          h('button', { className: 'sa-btn primary', disabled: busy, onClick: () => void decide('allow', command) }, '按此命令允许'),
+          h('button', { className: 'sa-btn', disabled: busy, onClick: () => void decide('allow') }, '原命令允许一次'))
+        : h('button', { className: 'sa-btn primary', disabled: busy, onClick: () => void decide('allow') }, t('ops.allow')),
+      h('button', { className: 'sa-btn', disabled: busy, onClick: () => void decide('deny') }, t('ops.deny'))))
+  )
+}
+
+function HistoryTree(props) {
+      const { open, onClose, t, ctx, workflowId, tickets, workflowLabels } = props
+      const ticketById = new Map((Array.isArray(tickets) ? tickets : []).map((item) => [item && item.id, item]))
+      const ownerOfEntry = (entry) => {
+        const ticket = entry && entry.ticketId ? ticketById.get(entry.ticketId) : null
+        const sid = entry && entry.workflowId && entry.workflowId !== 'router' ? entry.workflowId : (ticket && ticket.routerSessionId ? ticket.routerSessionId : null)
+        const workflow = !sid || sid === 'router'
+          ? t('approvals.scope.router')
+          : ((workflowLabels && workflowLabels[sid]) || `${t('workflow.untitled')} ${String(sid).slice(-6)}`)
+        const ticketText = ticket
+          ? `${ticket.id} · ${ticket.title}`
+          : (entry && entry.ticketId ? String(entry.ticketId) : t('owner.noTicket'))
+        return { workflow, ticket: ticketText }
+      }
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const [activeId, setActiveId] = useState(null)
+      const [hover, setHover] = useState(null)
+      const [editing, setEditing] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [confirmId, setConfirmId] = useState(null)
+      const [view, setView] = useState('all')
+      const [detail, setDetail] = useState(null)
+      const [openMonths, setOpenMonths] = useState({})
+      const [openYears, setOpenYears] = useState({})
+      const bodyRef = useRef(null)
+
+      const scrollToLatest = () => {
+        const el = bodyRef.current
+        if (el) el.scrollTop = el.scrollHeight
+      }
+
+      const refresh = async () => {
+        try {
+          const value = await callRpc(ctx, 'approval-history', {})
+          setData(value)
+          setError('')
+        } catch (error) {
+          setError(String(error?.message ?? error))
+        }
+      }
+      useEffect(() => {
+        if (!open) return
+        setData(null)
+        setActiveId(null)
+        setHover(null)
+        setEditing(null)
+        setError('')
+        void refresh()
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [open])
+
+      // 记录树打开 / 刷新 / 切换视图后自动滚到最底部（最新一条）
+      useEffect(() => {
+        if (!open) return
+        const timer = setTimeout(() => {
+          const el = bodyRef.current
+          if (el) el.scrollTop = el.scrollHeight
+        }, 30)
+        return () => clearTimeout(timer)
+      }, [open, data, view])
+
+      const openEntry = async (id) => {
+        setActiveId(id)
+        try {
+          const value = await callRpc(ctx, 'approval-history-detail', { id })
+          const entry = value?.entry ?? null
+          const current = value?.current ?? null
+          const rows = entry && typeof entry.backup === 'string' && typeof current === 'string' ? diffRows(entry.backup, current) : null
+          setDetail({ id, entry, current, rows })
+        } catch (error) {
+          setDetail({ id, entry: null, current: null, rows: null })
+          setError(String(error?.message ?? error))
+        }
+      }
+      const annotate = async (kind, key, text) => {
+        try {
+          const value = await callRpc(ctx, 'approval-history-annotate', { kind, key, text })
+          setData((state) => (state ? { ...state, annotations: value.annotations } : state))
+        } catch (error) {
+          setError(String(error?.message ?? error))
+        }
+      }
+      const rollback = async (entry) => {
+        setBusy(true)
+        setError('')
+        try {
+          await callRpc(ctx, 'approval-history-rollback', { id: entry.id })
+          setActiveId(null)
+          await refresh()
+        } catch (error) {
+          setError(String(error?.message ?? error))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      if (!open) return null
+
+      const viewOnly = view === 'workflow'
+      const entries = (data?.entries ?? []).filter((entry) => !viewOnly || !workflowId || workflowId === 'router' || entry.workflowId === workflowId)
+      const pendingIds = new Set(props.pendingOpIds ?? [])
+      const entryState = (entry) => {
+        if (entry.kind === 'rollback') return 'rollback'
+        if (entry.opId && pendingIds.has(entry.opId)) return 'queued'
+        if (entry.approved === true) return 'approved'
+        if (entry.approved === false) return 'unapproved'
+        return 'unknown'
+      }
+      const notes = data?.annotations ?? { nodes: {}, edges: {} }
+      const nodeNotes = notes.nodes ?? {}
+      const edgeNotes = notes.edges ?? {}
+      // 早于「当前月往回数两个月」的记录按「年 → 月」两级折叠：年是一条胶囊，展开年才显示月份。
+      const fold = historyFoldGroups(entries)
+      const foldedIds = new Set()
+      for (const year of fold.years) {
+        for (const month of year.months) {
+          if (!openMonths[month.key]) for (const id of month.ids) foldedIds.add(id)
+        }
+      }
+      const shown = entries.filter((entry) => !foldedIds.has(entry.id))
+      const positions = new Map()
+      const chain = shown.filter((entry) => entry.kind !== 'rollback')
+      chain.forEach((entry, index) => positions.set(entry.id, { x: 84, y: 40 + index * 56, index: index + 1, depth: 0 }))
+      shown.filter((entry) => entry.kind === 'rollback').forEach((entry, index) => {
+        const target = positions.get(entry.targetId)
+        positions.set(entry.id, {
+          x: target ? target.x + 200 : 284,
+          y: target ? target.y + (index + 1) * 42 : 40 + (chain.length + index) * 56,
+          index: 0,
+          depth: 1,
+        })
+      })
+      const edges = []
+      for (let index = 1; index < chain.length; index += 1) {
+        edges.push({ from: chain[index - 1].id, to: chain[index].id, key: `e:${chain[index - 1].id}:${chain[index].id}` })
+      }
+      entries.filter((entry) => entry.kind === 'rollback' && positions.get(entry.targetId)).forEach((entry) => {
+        edges.push({ from: entry.targetId, to: entry.id, key: `f:${entry.id}` })
+      })
+      const maxX = shown.length ? Math.max(...shown.map((entry) => positions.get(entry.id)?.x ?? 84)) : 84
+      const maxY = shown.length ? Math.max(...shown.map((entry) => positions.get(entry.id)?.y ?? 40)) : 40
+      const width = maxX + 260
+      const height = maxY + 80
+      const kindLabel = (kind) => t('history.kind.' + kind)
+      const timeLabel = (at) => fmtDateTime(at)
+      const monthLabel = (key) => {
+        const [year, month] = String(key).split('-')
+        return `${year}${t('history.yearSuffix')}${Number(month)}${t('history.monthSuffix')}`
+      }
+      const clip = (text, max) => {
+        if (!text) return ''
+        const chars = [...String(text)]
+        return chars.length > max ? chars.slice(0, max).join('') + '…' : String(text)
+      }
+      const noteAt = (kind, key) => (kind === 'node' ? nodeNotes[key] : edgeNotes[key]) ?? ''
+      const startEdit = (kind, key, x, y) => setEditing({ kind, key, x, y, value: '' })
+      const commitEdit = () => {
+        if (!editing) return
+        void annotate(editing.kind, editing.key, editing.value.trim())
+        setEditing(null)
+      }
+      const active = activeId
+        ? (entries.find((entry) => entry.id === activeId)
+          ?? (detail && detail.id === activeId && detail.entry ? { ...detail.entry, hasBackup: typeof detail.entry.backup === 'string', backupSize: detail.entry.backupSize ?? 0 } : { id: activeId }))
+        : null
+      const tip = hover
+        ? h('div', {
+          className: 'sa-tree-tip',
+          style: {
+            left: Math.max(4, Math.min(hover.x + 14, width - 320)) + 'px',
+            top: Math.max(4, Math.min(hover.y + 14, height - 140)) + 'px',
+          },
+        },
+          h('div', { className: 'sa-tree-tip-title' }, `${kindLabel(hover.entry.kind)} · ${timeLabel(hover.entry.at)}`),
+          h('div', null, `${t('owner.workflow')}：${ownerOfEntry(hover.entry).workflow}`),
+          h('div', null, `${t('owner.ticket')}：${ownerOfEntry(hover.entry).ticket}`),
+          hover.entry.path ? h('div', null, hover.entry.path) : null,
+          hover.entry.command ? h('div', null, hover.entry.command) : null,
+          hover.entry.kind === 'capability'
+          ? h('div', null, `${String(hover.entry.capability ?? '')}${hover.entry.capabilityTarget ? ' · ' + hover.entry.capabilityTarget : ''}${hover.entry.reason ? ' · ' + hover.entry.reason : ''}`)
+          : null,
+        hover.entry.kind === 'rollback' && hover.entry.targetId ? h('div', null, `${t('history.kind.rollback')} → ${hover.entry.targetId}`) : null)
+        : null
+
+      return h('div', { className: 'sa-tree-overlay', onClick: onClose },
+        h('div', {
+          className: 'sa-tree-card',
+          style: { minWidth: Math.min(width + 320, 1100) },
+          onClick: (event) => event.stopPropagation(),
+        },
+          h('div', { className: 'sa-tree-head' },
+            h('span', { className: 'sa-tree-title' }, t('history.title')),
+            h('span', { className: 'sa-tree-hint' }, t('history.hint')),
+            h('span', { className: 'sa-spacer' }),
+            h('button', { type: 'button', className: 'sa-btn' + (view === 'all' ? ' primary' : ''), onClick: () => setView('all') }, '全部记录'),
+            workflowId && workflowId !== 'router'
+              ? h('button', { type: 'button', className: 'sa-btn' + (view === 'workflow' ? ' primary' : ''), onClick: () => setView('workflow') }, '本工作流（只读）')
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'sa-btn',
+              title: t('history.scrollLatest'),
+              onClick: () => {
+                scrollToLatest()
+                const el = bodyRef.current
+                if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+              },
+            }, '⤓'),
+            h('button', { type: 'button', className: 'sa-tree-close', onClick: onClose }, '×')),
+          error ? h('div', { className: 'sa-hint', style: { color: '#dc2626', padding: '4px 12px' } }, error) : null,
+          h('div', { className: 'sa-tree-legend' },
+            h('span', null, h('i', { style: { background: '#f97316', borderColor: '#f97316' } }), t('history.legendApproved')),
+            h('span', null, h('i', { style: { background: '#ffffff', borderColor: '#dc2626' } }), t('history.legendUnapproved')),
+            h('span', null, h('i', { style: { background: '#fef3c7', borderColor: '#d97706' } }), t('history.legendQueued')),
+            h('span', null, h('i', { style: { background: '#f3f4f6', borderColor: '#9ca3af' } }), t('history.legendUnknown'))),
+          h('div', {
+            className: 'sa-tree-body',
+            ref: bodyRef,
+            style: { flex: 1, minWidth: 0 },
+            onClick: (event) => {
+              const node = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-entry]') : null
+              if (!node) return
+              const id = node.getAttribute('data-entry')
+              if (!id) return
+              event.stopPropagation()
+              void openEntry(id)
+            },
+          },
+            !data
+              ? h('div', { className: 'sa-tree-empty' }, t('files.loading'))
+              : entries.length === 0
+                ? h('div', { className: 'sa-tree-empty' }, t('history.empty'))
+                : h(React.Fragment, null,
+                  fold.years.length
+                    ? h(React.Fragment, null,
+                      h('div', { className: 'sa-tree-folds' },
+                        h('span', { className: 'sa-tree-folds-label' }, t('history.foldLabel')),
+                        fold.years.map((year) => h('button', {
+                          key: year.year,
+                          type: 'button',
+                          className: 'sa-tree-fold' + (openYears[year.year] ? ' on' : ''),
+                          title: openYears[year.year] ? t('history.foldCollapse') : t('history.foldExpand'),
+                          onClick: (event) => {
+                            event.stopPropagation()
+                            setOpenYears((state) => ({ ...state, [year.year]: !state[year.year] }))
+                          },
+                        }, `${year.year}${t('history.yearSuffix')} · ${year.count}${t('history.foldUnit')} · ${year.months.length}${t('history.foldMonthUnit')}`, h('span', { className: 'sa-tree-fold-caret' }, openYears[year.year] ? t('history.foldCollapseShort') : t('history.foldExpandShort'))))),
+                      fold.years.filter((year) => openYears[year.year]).map((year) => h('div', { key: 'months-' + year.year, className: 'sa-tree-foldmonths' },
+                        h('span', { className: 'sa-tree-folds-label' }, `${year.year}${t('history.yearSuffix')}`),
+                        year.months.map((month) => h('button', {
+                          key: month.key,
+                          type: 'button',
+                          className: 'sa-tree-month' + (openMonths[month.key] ? ' on' : ''),
+                          title: openMonths[month.key] ? t('history.foldCollapse') : t('history.foldExpand'),
+                          onClick: (event) => {
+                            event.stopPropagation()
+                            setOpenMonths((state) => ({ ...state, [month.key]: !state[month.key] }))
+                          },
+                        }, `${Number(month.key.slice(5))}${t('history.monthSuffix')} · ${month.count}${t('history.foldUnit')}`, h('span', { className: 'sa-tree-fold-caret' }, openMonths[month.key] ? t('history.foldCollapseShort') : t('history.foldExpandShort')))))))
+                    : null,
+                  shown.length
+                    ? h('svg', {
+                    className: 'sa-tree-svg',
+                    width,
+                    height,
+                    style: { display: 'block' },
+                    onKeyDown: (event) => { if (event.key === 'Escape') onClose() },
+                    tabIndex: 0,
+                  },
+                    edges.map((edge) => {
+                      const a = positions.get(edge.from)
+                      const b = positions.get(edge.to)
+                      if (!a || !b) return null
+                      const mid = { x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) + (Math.abs(a.y - b.y) / 3) }
+                      return h('g', { key: edge.key },
+                        h('line', {
+                          className: 'sa-tree-link',
+                          x1: a.x + 6,
+                          y1: a.y + 7,
+                          x2: b.x - 6,
+                          y2: b.y + 7,
+                          strokeWidth: 1.4,
+                        }),
+                        h('line', {
+                          className: 'sa-tree-note-hit',
+                          x1: a.x + 6,
+                          y1: a.y + 7,
+                          x2: b.x - 6,
+                          y2: b.y + 7,
+                          stroke: 'transparent',
+                          strokeWidth: 12,
+                          onMouseEnter: () => setHover({ x: mid.x, y: mid.y, entry: entries.find((entry) => entry.id === edge.to) }),
+                          onMouseLeave: () => setHover(null),
+                          onContextMenu: (event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            startEdit('edge', edge.key, mid.x - 120, mid.y - 20)
+                          },
+                        }),
+                        edgeNotes[edge.key]
+                          ? h('g', {
+                            key: edge.key + '-note',
+                            onMouseEnter: () => setHover({ x: mid.x, y: mid.y, entry: entries.find((entry) => entry.id === edge.to) }),
+                            onMouseLeave: () => setHover(null),
+                            onContextMenu: (event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              startEdit('edge', edge.key, mid.x - 120, mid.y - 20)
+                            },
+                          },
+                            h('text', { className: 'sa-tree-note', x: mid.x + 8, y: mid.y + 2, textAnchor: 'start' },
+                              h('title', null, edgeNotes[edge.key]),
+                              clip(edgeNotes[edge.key], 24)))
+                          : null)
+                    }),
+                    shown.map((entry) => {
+                      const position = positions.get(entry.id)
+                      if (!position) return null
+                      const key = entry.id
+                      const isActive = activeId === entry.id
+                      const isLatest = chain.length > 0 && chain[chain.length - 1].id === entry.id
+                      return h('g', { key, 'data-entry': entry.id, style: { cursor: 'pointer' }, onClick: () => { void openEntry(entry.id) }, onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); startEdit('node', key, position.x + 12, position.y - 20) } },
+                        h('circle', { cx: position.x, cy: position.y, r: 14, fill: 'transparent' }),
+                        h('circle', {
+                          cx: position.x,
+                          cy: position.y,
+                          r: entry.kind === 'rollback' ? 6 : 7,
+                          fill: entryState(entry) === 'rollback' ? (isActive ? '#f97316' : '#fff7ed') : entryState(entry) === 'approved' ? (isActive ? '#ea580c' : '#f97316') : entryState(entry) === 'queued' ? '#fef3c7' : entryState(entry) === 'unknown' ? '#f3f4f6' : '#ffffff',
+                          stroke: entryState(entry) === 'approved' || entryState(entry) === 'rollback' ? '#f97316' : entryState(entry) === 'queued' ? '#d97706' : entryState(entry) === 'unknown' ? '#9ca3af' : '#dc2626',
+                          strokeWidth: 2,
+                          style: { cursor: 'pointer' },
+                          onMouseEnter: () => setHover({ x: position.x, y: position.y, entry }),
+                          onMouseLeave: () => setHover(null),
+                          onClick: () => { void openEntry(entry.id) },
+                          onContextMenu: (event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            startEdit('node', key, position.x + 12, position.y - 20)
+                          },
+                        }),
+                        h('text', {
+                          className: 'sa-tree-label',
+                          x: position.x + 14,
+                          y: position.y - 3,
+                          style: { cursor: 'pointer' },
+                          onMouseEnter: () => setHover({ x: position.x, y: position.y, entry }),
+                          onMouseLeave: () => setHover(null),
+                          onClick: () => { void openEntry(entry.id) },
+                          onContextMenu: (event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            startEdit('node', key, position.x + 12, position.y - 20)
+                          },
+                        },
+                          (entryState(entry) === 'queued' ? t('history.nodeQueued') + ' · ' : entryState(entry) === 'unapproved' ? t('history.nodeUnapproved') + ' · ' : entryState(entry) === 'unknown' ? t('history.nodeUnknown') + ' · ' : '') + (entry.kind === 'rollback' ? t('history.kind.rollback') : `#${position.index} ${kindLabel(entry.kind)}`) + (entry.ticketId ? ` · ${String(entry.ticketId).slice(-6)}` : '')),
+                        h('text', {
+                          className: 'sa-tree-time',
+                          x: position.x + 14,
+                          y: position.y + 12,
+                          style: { cursor: 'pointer' },
+                          onMouseEnter: () => setHover({ x: position.x, y: position.y, entry }),
+                          onMouseLeave: () => setHover(null),
+                          onClick: () => { void openEntry(entry.id) },
+                          onContextMenu: (event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            startEdit('node', key, position.x + 12, position.y - 20)
+                          },
+                        }, timeLabel(entry.at) + ' · ' + clip(ownerOfEntry(entry).workflow, 10) + ' · ' + clip(ownerOfEntry(entry).ticket, 14)),
+                        entry.rolledBackAt
+                          ? h('text', { className: 'sa-tree-note', x: position.x + 14, y: position.y + 24 }, h('title', null, t('history.rolledBack')), t('history.rolledBack'))
+                          : null,
+                        h('rect', {
+                          x: position.x - 14,
+                          y: position.y - 16,
+                          width: 250,
+                          height: 36,
+                          fill: 'transparent',
+                          style: { cursor: 'pointer' },
+                          onMouseEnter: () => setHover({ x: position.x, y: position.y, entry }),
+                          onMouseLeave: () => setHover(null),
+                          onClick: () => { void openEntry(entry.id) },
+                          onContextMenu: (event) => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            startEdit('node', key, position.x + 12, position.y - 20)
+                          },
+                        }),
+                        nodeNotes[key]
+                          ? h('text', {
+                            className: 'sa-tree-note',
+                            x: position.x + 14,
+                            y: position.y + (entry.rolledBackAt ? 36 : 24),
+                            style: { cursor: 'pointer' },
+                            onClick: () => { void openEntry(entry.id) },
+                            onContextMenu: (event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              startEdit('node', key, position.x + 12, position.y - 20)
+                            },
+                          },
+                            h('title', null, nodeNotes[key]),
+                            clip(nodeNotes[key], 26))
+                          : null,
+                        isLatest ? h('text', { className: 'sa-tree-note', x: position.x + 14, y: position.y + (nodeNotes[key] ? 48 : 36) }, (entryState(entry) === 'queued' ? t('history.nodeQueued') : entryState(entry) === 'approved' ? t('history.nodeApproved') : '')) : null)
+                    }))
+                    : null,
+                  editing
+                    ? h('div', {
+                      className: 'sa-tree-editor',
+                      style: {
+                        left: Math.max(4, Math.min(editing.x, width - 300)) + 'px',
+                        top: Math.max(4, Math.min(editing.y, height - 56)) + 'px',
+                      },
+                    },
+                      h('input', {
+                        autoFocus: true,
+                        value: editing.value,
+                        placeholder: t('tree.annotate'),
+                        onChange: (event) => setEditing((state) => (state ? { ...state, value: event.target.value } : state)),
+                        onKeyDown: (event) => {
+                          if (event.key === 'Enter') { event.preventDefault(); commitEdit() }
+                          if (event.key === 'Escape') { event.preventDefault(); setEditing(null) }
+                        },
+                      }),
+                      h('button', { type: 'button', className: 'primary', onClick: commitEdit }, 'OK'),
+                      h('button', { type: 'button', onClick: () => { setEditing(null); if (editing) void annotate(editing.kind, editing.key, '') } }, t('tree.reset')))
+                    : null,
+                  tip)),
+          active
+            ? h('div', { className: 'sa-history-detail' },
+              h('div', { style: { fontWeight: 600, marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '8px' } },
+                h('span', null, `${t('history.detail')} · ${kindLabel(active.kind)}`),
+                h('span', { style: { flex: 1 } }),
+                h('button', { type: 'button', className: 'sa-btn', onClick: () => { setActiveId(null); setConfirmId(null) } }, '×')),
+              h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('history.time')), h('span', { className: 'sa-history-v' }, timeLabel(active.at))),
+              active.path ? h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('history.path')), h('span', { className: 'sa-history-v' }, active.path)) : null,
+              active.command ? h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('history.command')), h('span', { className: 'sa-history-v' }, active.command)) : null,
+              h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('owner.workflow')), h('span', { className: 'sa-history-v' }, ownerOfEntry(active).workflow)),
+              h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('owner.ticket')), h('span', { className: 'sa-history-v' }, ownerOfEntry(active).ticket)),
+              active.agentId ? h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('history.agent')), h('span', { className: 'sa-history-v' }, active.agentId)) : null,
+              active.hasBackup ? h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('history.backupSize')), h('span', { className: 'sa-history-v' }, formatBytes(active.backupSize || 0))) : null,
+              detail && detail.id === active.id && typeof detail.entry?.backup === 'string' && typeof detail.current === 'string'
+                ? h('div', { className: 'sa-history-row', style: { display: 'block' } },
+                  h('span', { className: 'sa-history-k', style: { display: 'block', marginBottom: '4px' } }, '源码变化（备份 → 当前）'),
+                  h('pre', { className: 'sa-dock-code', style: { maxHeight: '220px', overflow: 'auto' } },
+                    (detail.rows ?? []).map((row, idx) => h('div', { key: idx, className: row.sign === '-' ? 'd-del' : row.sign === '+' ? 'd-add' : '' }, row.sign + ' ' + row.line))))
+                : null,
+              active.rolledBackAt ? h('div', { className: 'sa-history-row' }, h('span', { className: 'sa-history-k' }, t('history.rolledBack')), h('span', { className: 'sa-history-v' }, timeLabel(active.rolledBackAt))) : null,
+              active.kind !== 'rollback'
+                ? h('div', { style: { marginTop: '10px', display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
+                  confirmId === active.id
+                    ? [
+                      h('span', { key: 'warn', style: { fontSize: '11px', color: '#b45309', flexBasis: '100%' } }, '回滚会用备份覆盖当前文件，且会记一条回滚记录。确认？'),
+                      h('button', { key: 'ok', type: 'button', className: 'sa-btn primary', disabled: busy, onClick: () => { void rollback(active); setConfirmId(null) } }, '确认回滚'),
+                      h('button', { key: 'no', type: 'button', className: 'sa-btn', onClick: () => setConfirmId(null) }, '取消'),
+                    ]
+                    : h('button', {
+                      type: 'button',
+                      className: 'sa-btn',
+                      disabled: busy || !active.hasBackup || viewOnly,
+                      title: viewOnly ? '单工作流视图只读；回滚请到「整个插件」视图' : active.hasBackup ? '' : t('history.noBackup'),
+                      onClick: () => { if (!viewOnly) setConfirmId(active.id) },
+                    }, t('history.rollback')))
+                : null)
+            : null))
+    }
+
+function ChatRail(props) {
       const { turns, scrollRef, t } = props
       const [active, setActive] = useState(-1)
       const [preview, setPreview] = useState(null)
@@ -1817,7 +2638,8 @@ window.__ModuleLoader__.load({
     }
 
     /** Poor Agent 图标（与插件 icon.svg 同形，去掉底色块）。 */
-    const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' },
+    const CLIENT_BUILD = 'r34-2026-12-07'
+const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' },
       h('circle', { cx: 32, cy: 18, r: 7, fill: 'currentColor' }),
       h('circle', { cx: 18, cy: 44, r: 6, fill: 'currentColor', opacity: 0.65 }),
       h('circle', { cx: 46, cy: 44, r: 6, fill: 'currentColor', opacity: 0.65 }),
@@ -2233,13 +3055,53 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    const fallbackCopy = (text) => {
+      try {
+        const area = document.createElement('textarea')
+        area.value = text
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(area)
+        return ok
+      } catch { return false }
+    }
+    const copyText = (text) => {
+      const value = String(text ?? '')
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(value).catch(() => fallbackCopy(value))
+        }
+      } catch { /* ignore */ }
+      return Promise.resolve(fallbackCopy(value))
+    }
+
     function ChatMessage(props) {
       const { row, t, thinkingOn } = props
+      const [copied, setCopied] = useState(false)
       if (row.kind === 'tools') {
+        const baseName = (value) => String(value ?? '').split(/[\\/]/).pop()
+        const ops = (Array.isArray(props.ops) ? props.ops : []).filter((op) => row.items.some((item) => {
+          if (!item) return false
+          if (op.tool && item.name !== op.tool) return false
+          const args = String(item.args ?? '')
+          if (op.path && !args.includes(baseName(op.path))) return false
+          if (op.command && !args.includes(String(op.command).slice(0, 24))) return false
+          return true
+        })).sort((a, b) => String(a.at ?? a.id ?? '').localeCompare(String(b.at ?? b.id ?? '')))
         return h('details', { className: 'sa-tools' },
           h('summary', { className: 'sa-tools-head' },
             h('span', { className: 'sa-tools-icon' }, '⚙'),
-            h('span', null, t('chat.tools') + ' ' + row.items.length)),
+            h('span', null, t('chat.tools') + ' ' + row.items.length),
+            props.allowPill && ops.length
+              ? h('button', {
+                className: 'sa-capsule-approve',
+                title: '这次工具调用里有等待审批的破坏性操作，点击查看',
+                onClick: (event) => { event.preventDefault(); event.stopPropagation(); props.onOpenOp?.(ops[0]) },
+              }, `待审批 ${ops.length}`)
+              : null),
           h('div', { className: 'sa-tools-body' },
             row.items.map((item, index) => h('div', { className: 'sa-tool', key: index },
               h('b', null, item.name), item.args ? ' ' + item.args : ''))))
@@ -2255,7 +3117,14 @@ window.__ModuleLoader__.load({
         h('div', { className: 'sa-who' },
           (user ? t('chat.you') : 'Poor Agent') + ' · ' + fmtTime(row.time) + (row.live ? ' · ' + t('chat.thinking') : '')),
         user
-          ? h('div', { className: 'sa-bubble' }, row.text)
+          ? h('div', null,
+            h('div', { className: 'sa-bubble' }, row.text),
+            row.text ? h('button', {
+              type: 'button',
+              className: 'sa-copy',
+              title: t('chat.copy'),
+              onClick: () => { void copyText(row.text).then((ok) => { if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1200) } }) },
+            }, copied ? t('chat.copied') : '⧉ ' + t('chat.copy')) : null)
           : h('div', null,
             !user && thinkingOn && row.thinking
               ? h('details', { className: 'sa-think' },
@@ -2263,6 +3132,12 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sa-think-body' }, row.thinking))
               : null,
             row.text ? h(MarkdownMessage, { text: row.text, live: row.live }) : null,
+            row.text ? h('button', {
+              type: 'button',
+              className: 'sa-copy',
+              title: t('chat.copy'),
+              onClick: () => { void copyText(row.text).then((ok) => { if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1200) } }) },
+            }, copied ? t('chat.copied') : '⧉ ' + t('chat.copy')) : null,
             !user && typeof props.onBranch === 'function'
               ? h('button', {
                 type: 'button',
@@ -2295,15 +3170,21 @@ window.__ModuleLoader__.load({
       const [boardAll, setBoardAll] = useState(false)
       const [ticketFilter, setTicketFilter] = useState('active')
       const [thinkingOn, setThinkingOn] = useState(() => {
-        try { return window.localStorage.getItem('dsh.super-agent.thinking') === '1' } catch { return false }
+        try { return window.localStorage.getItem('dsh.poor-agent.thinking') === '1' } catch { return false }
       })
       const [treeOpen, setTreeOpen] = useState(false)
+  const [dock, setDock] = useState(null)
+  // 权限申请/能力申请的第一层只给「审批详情」，真正的允许/拒绝放在这个弹层里。
+  const [decide, setDecide] = useState(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
       const [branching, setBranching] = useState(false)
       const [reuseOpen, setReuseOpen] = useState(null)
       const [reuseDraft, setReuseDraft] = useState({ title: '', brief: '' })
       const [viewer, setViewer] = useState(null)
+      const [imagePreview, setImagePreview] = useState(null)
       const fileListRef = useRef(null)
       const fileInputRef = useRef(null)
+      const inputRef = useRef(null)
       const referenceRef = useRef(null)
       const aliveRef = useRef(true)
       const currentIdRef = useRef(null)
@@ -2318,7 +3199,7 @@ window.__ModuleLoader__.load({
         try {
           const value = await callState(ctx)
           if (!aliveRef.current) return value
-          // 后发先至的旧响应不能覆盖新快照（切换工作流/快速刷新时常见）。
+          // 后发先至的旧响应不能覆盖新快照（切换工作流、快速刷新时常见）。
           if (seq === boardSeqRef.current) setSnapshot(value)
           return value
         } catch (cause) {
@@ -2341,7 +3222,7 @@ window.__ModuleLoader__.load({
             const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
             if (sessions && typeof sessions.create === 'function') {
               try {
-                id = await sessions.create({ agentPreset: 'super-agent-router' })
+                id = await sessions.create({ agentPreset: 'poor-agent-router' })
                 try { window.localStorage.setItem(STORAGE_KEY, id) } catch { /* ignore */ }
                 void bindRouter(ctx, id)
                 await refreshBoard()
@@ -2353,7 +3234,7 @@ window.__ModuleLoader__.load({
             try { window.localStorage.setItem(STORAGE_KEY, id) } catch { /* ignore */ }
             if (value?.routerSessionId !== id) void bindRouter(ctx, id)
           }
-          if (!cancelled && aliveRef.current && id) setRouterId(id)
+          if (!cancelled && aliveRef.current && id) { setRouterId(id); setDraft(readDraft(id)) }
         })()
         const timer = setInterval(() => { void refreshBoard() }, BOARD_POLL_MS)
         return () => { cancelled = true; clearInterval(timer) }
@@ -2459,6 +3340,19 @@ window.__ModuleLoader__.load({
         if (stickRef.current) el.scrollTop = el.scrollHeight
       }, [rows.length, lastRow?.text?.length ?? 0, Boolean(sessionState?.running)])
 
+      // 新的用户消息（含「开启新话题」后的第一条）出现时，确保对话滚到最新处。
+      const lastUserKeyRef = useRef('')
+      useEffect(() => {
+        const el = chatScrollRef.current
+        const last = rows[rows.length - 1]
+        if (!el || !last || last.kind !== 'user') return
+        const key = String(last.timeMs ?? last.time ?? '') + '|' + String(last.text ?? '').slice(0, 32)
+        if (!key || key === lastUserKeyRef.current) return
+        lastUserKeyRef.current = key
+        stickRef.current = true
+        el.scrollTop = el.scrollHeight
+      }, [rows])
+
       // 文件胶囊展开时，列表自动滚到最新一条。
       useEffect(() => {
         const el = fileListRef.current
@@ -2500,6 +3394,19 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (treeOpen) void refreshBoard()
       }, [treeOpen])
+      const openEntry = async (id) => {
+        setActiveId(id)
+        try {
+          const value = await callRpc(ctx, 'approval-history-detail', { id })
+          const entry = value?.entry ?? null
+          const current = value?.current ?? null
+          const rows = entry && typeof entry.backup === 'string' && typeof current === 'string' ? diffRows(entry.backup, current) : null
+          setDetail({ id, entry, current, rows })
+        } catch (error) {
+          setDetail({ id, entry: null, current: null, rows: null })
+          setError(String(error?.message ?? error))
+        }
+      }
       const annotate = async (kind, key, text) => {
         try {
           await callRpc(ctx, 'tree-annotate', { kind, key, text: text ?? '' })
@@ -2529,6 +3436,7 @@ window.__ModuleLoader__.load({
         try {
           void bindRouter(ctx, branch.sessionId, { title: branch.title || undefined })
           setRouterId(branch.sessionId)
+          setDraft(readDraft(branch.sessionId))
           setTreeOpen(false)
           await refreshBoard()
         } catch (cause) {
@@ -2559,6 +3467,7 @@ window.__ModuleLoader__.load({
           try { window.localStorage.setItem(STORAGE_KEY, childId) } catch { /* ignore */ }
           void bindRouter(ctx, childId, { title })
           setRouterId(childId)
+        setDraft(readDraft(childId))
           setTreeOpen(true)
           await refreshBoard()
         } catch (cause) {
@@ -2577,14 +3486,25 @@ window.__ModuleLoader__.load({
           ? allTickets.filter((ticket) => (ticket.routerSessionId || routerId) === sessionId)
           : allTickets
         const count = (statusList) => rows.filter((ticket) => statusList.includes(ticket.status)).length
-        return {
-          total: rows.length,
-          running: count(['running', 'progress']),
-          waiting: count(['waiting', 'blocked']),
-          done: count(['done']),
-          failed: count(['failed']),
-        }
+        const running = count(['running', 'progress'])
+        const waiting = count(['waiting', 'blocked', 'capability'])
+        const failed = count(['failed'])
+        // done 用「总数 - 其它三类」兜底：dropped/closed/ready 等状态也算已结束，
+        // 保证 运行中 + 等待 + 已完成 + 失败 === 「全部（N）」，删除工单时两边一起减。
+        const done = Math.max(0, rows.length - running - waiting - failed)
+        return { total: rows.length, running, waiting, done, failed }
       }
+      // 工作流是否正在工作：任一工单在跑，或该 Router 会话本身正在执行。
+      // 会话运行态与 DSH 会话列表同源（Host 断言的 running），绑定中的 Router 直接用 retain 到的状态。
+      const sessionRunning = (sessionId) => {
+        if (!sessionId) return false
+        if (sessionId === routerId && sessionState?.running) return true
+        try {
+          const listing = typeof ctx.get === 'function' ? ctx.get('sessions')?.list?.getSnapshot?.() : undefined
+          return Boolean(listing?.byId?.[sessionId]?.running)
+        } catch { return false }
+      }
+      const workflowBusy = (sessionId) => workflowStats(sessionId).running > 0 || sessionRunning(sessionId)
       const allStats = workflowStats(null)
       const workflowLabels = {}
       for (const item of sessions) workflowLabels[item.sessionId] = item.title || t('workflow.untitled')
@@ -2593,7 +3513,7 @@ window.__ModuleLoader__.load({
         ? allTickets
         : allTickets.filter((ticket) => !ticket.routerSessionId || ticket.routerSessionId === routerId)
       ).slice()
-      // 归档过滤：默认只看活跃工单；「已归档」看一次性 Worker 的历史记录。
+      // 归档过滤：默认只看活跃工单；「已归档」看一次含 Worker 的历史记录。
       const tickets = scopedTickets.filter((ticket) => {
         if (ticketFilter === 'archived') return Boolean(ticket.archivedAt)
         if (ticketFilter === 'all') return true
@@ -2610,19 +3530,69 @@ window.__ModuleLoader__.load({
         acc[key] = (acc[key] ?? 0) + 1
         return acc
       }, {})
+      const ticketListForLabel = Array.isArray(snapshot?.tickets) ? snapshot.tickets : []
+      const ticketLabelOf = (id) => {
+        if (!id) return t('approvals.scope.router')
+        const tk = ticketListForLabel.find((item) => item.id === id)
+        return tk ? `${id} · ${tk.title}` : String(id)
+      }
+      const opTicketOf = (op) => (op && op.ticketId ? ticketListForLabel.find((item) => item.id === op.ticketId) || null : null)
+      const opTicketText = (op) => {
+        if (!op || !op.ticketId) return t('owner.noTicket')
+        const ticket = opTicketOf(op)
+        return `${op.ticketId} · ${op.ticketTitle || (ticket && ticket.title) || ''}`.trim()
+      }
+      const opWorkflowText = (op) => {
+        const ticket = opTicketOf(op)
+        const sid = op && op.workflowId && op.workflowId !== 'router' ? op.workflowId : (ticket && ticket.routerSessionId ? ticket.routerSessionId : null)
+        if (!sid || sid === 'router') return t('approvals.scope.router')
+        return workflowLabels[sid] || `${t('workflow.untitled')} ${String(sid).slice(-6)}`
+      }
       const approvals = Array.isArray(snapshot?.pendingApprovals) ? snapshot.pendingApprovals : []
       const presets = Array.isArray(snapshot?.presets) ? snapshot.presets : []
       const capabilities = Array.isArray(snapshot?.tickets)
         ? snapshot.tickets.filter((ticket) => ticket && ticket.pendingCapability)
         : []
       const pendingOps = Array.isArray(snapshot?.pendingOps) ? snapshot.pendingOps : []
+      const opsByTicket = new Map()
+      for (const op of pendingOps) {
+        if (!op?.ticketId) continue
+        const list = opsByTicket.get(op.ticketId) ?? []
+        list.push(op)
+        opsByTicket.set(op.ticketId, list)
+      }
+      const opOrder = (left, right) => String(left?.at ?? left?.id ?? '').localeCompare(String(right?.at ?? right?.id ?? ''))
+      for (const list of opsByTicket.values()) list.sort(opOrder)
+      const approvalPaused = snapshot?.approvalSwitch?.[branchRoot || routerId] === false
+      const routerOps = pendingOps.filter((op) => op && !op.ticketId).sort(opOrder)
+      const sessionOfOp = (op) => String(op?.sessionId || op?.agentId || '')
+      // 工具组上的审批胶囊只认「本会话」的操作；跨会话的审批统一在审批卡片里处理。
+      const sessionOps = routerOps.filter((op) => !sessionOfOp(op) || sessionOfOp(op) === routerId)
+      const opMatchesItem = (op, item) => {
+        if (!item) return false
+        if (op.tool && item.name !== op.tool) return false
+        const args = String(item.args ?? '')
+        const base = String(op.path ?? '').split(/[\\/]/).pop()
+        if (base && !args.includes(base)) return false
+        if (op.command && !args.includes(String(op.command).slice(0, 24))) return false
+        return true
+      }
+      let lastOpRowIndex = -1
+      for (let i = displayRows.length - 1; i >= 0; i -= 1) {
+        const candidate = displayRows[i]
+        if (candidate && candidate.kind === 'tools' && (candidate.items || []).some((item) => sessionOps.some((op) => opMatchesItem(op, item)))) { lastOpRowIndex = i; break }
+      }
 
       const act = async (method, payload = {}) => {
         try {
           await callRpc(ctx, method, payload)
           await refreshBoard()
         } catch (cause) {
-          if (aliveRef.current) setError(`${t('error.action')}: ${String(cause?.message ?? cause)}`)
+          const message = String(cause?.message ?? cause)
+          // 已处理、已失效属于幂等竞态，不弹红条。
+          if (aliveRef.current && !/已处理或已失效|已失效|stale/i.test(message)) setError(`${t('error.action')}: ${message}`)
+          // 失败也刷新一次：让已失效的审批卡/迁移中的状态及时退场。
+          await refreshBoard()
         }
       }
 
@@ -2684,24 +3654,24 @@ window.__ModuleLoader__.load({
         return rows
       })()
 
-      const resetChat = () => {
+      const resetChat = (nextId) => {
         setReady(false)
         setStaged([])
-        setDraft('')
+        setDraft(readDraft(nextId))
         setSessionState(null)
         // 立刻丢掉旧会话引用并重算聊天行，避免切换工作流时短暂显示上一个工作流的消息。
         referenceRef.current = null
         setTick((value) => value + 1)
       }
 
-      // 切换工作流：换绑 Router 会话，聊天与工单看板一起切到该工作流
+      // 切换工作流：换绑 Router 会话，聊天与工单看板一起切到该工作流。
       const switchWorkflow = async (sessionId) => {
         if (!sessionId || sessionId === routerId) { setBoardAll(false); return }
         setBoardAll(false)
         try {
           await callRpc(ctx, 'bind', { sessionId })
           try { window.localStorage.setItem(STORAGE_KEY, sessionId) } catch { /* ignore */ }
-          resetChat()
+          resetChat(sessionId)
           setRouterId(sessionId)
           await refreshBoard()
         } catch (cause) {
@@ -2736,7 +3706,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // 删除工作流：连同它的工单记录一起移除；运行中的工单会被 Host 半拒绝
+      // 删除工作流：连同它的工单记录一起移除；运行中的工单会被 Host 半拒绝。
       const deleteWorkflow = async (item) => {
         if (!item || !item.sessionId) return
         const count = item.ticketCount ?? 0
@@ -2751,6 +3721,7 @@ window.__ModuleLoader__.load({
               try { window.localStorage.setItem(STORAGE_KEY, remaining[0].sessionId) } catch { /* ignore */ }
               resetChat()
               setRouterId(remaining[0].sessionId)
+          setDraft(readDraft(remaining[0].sessionId))
             } else {
               try { window.localStorage.removeItem(STORAGE_KEY) } catch { /* ignore */ }
               setRouterId(null)
@@ -2766,11 +3737,11 @@ window.__ModuleLoader__.load({
         const svc = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
         if (!svc || typeof svc.create !== 'function') { setError(t('error.noSession')); return }
         try {
-          const id = await svc.create({ agentPreset: 'super-agent-router' })
+          const id = await svc.create({ agentPreset: 'poor-agent-router' })
           if (!id) throw new Error('创建会话失败')
           void bindRouter(ctx, id, { title: `工作流 ${sessions.length + 1}` })
           try { window.localStorage.setItem(STORAGE_KEY, id) } catch { /* ignore */ }
-          resetChat()
+          resetChat(id)
           setRouterId(id)
           await refreshBoard()
         } catch (cause) {
@@ -2793,11 +3764,17 @@ window.__ModuleLoader__.load({
               continue
             }
             try {
-              const result = await upload.upload(routerId, file, file.name)
+              const isImageFile = String(file.type ?? '').startsWith('image/')
+              const result = isImageFile && typeof upload.uploadImage === 'function'
+                ? await upload.uploadImage(routerId, file, file.type, file.name)
+                : await upload.upload(routerId, file, file.name)
               if (!result || result.ok !== true) throw new Error(result?.error?.message ?? 'upload failed')
               const receiptId = result.value?.receiptId
               if (!receiptId) throw new Error('upload failed')
-              setStaged((list) => [...list, { id: receiptId, name: file.name, size: file.size, receiptId }])
+              const isImage = String(file.type ?? '').startsWith('image/')
+              let preview = null
+              if (isImage) { try { preview = URL.createObjectURL(file) } catch { preview = null } }
+              setStaged((list) => [...list, { id: receiptId, name: file.name, size: file.size, receiptId, preview }])
             } catch (cause) {
               setError(`${t('files.uploadFailed')} ${file.name}: ${String(cause?.message ?? cause)}`)
             }
@@ -2817,6 +3794,8 @@ window.__ModuleLoader__.load({
         if (text) parts.push({ type: 'text', text })
         for (const item of staged) parts.push({ type: 'file', receiptId: item.receiptId })
         setDraft('')
+        writeDraft(routerId, '')
+        if (inputRef.current) inputRef.current.style.height = 'auto'
         setSending(true)
         stickRef.current = true
         try {
@@ -2826,7 +3805,7 @@ window.__ModuleLoader__.load({
           setTick((value) => value + 1)
         } catch (cause) {
           // 发送失败时把草稿还回去，避免用户辛苦写的内容被清空。
-          if (text) setDraft((current) => (current ? current : text))
+          if (text) { setDraft((current) => (current ? current : text)); writeDraft(routerId, text) }
           setError(`发送失败: ${String(cause?.message ?? cause)}`)
         } finally {
           setSending(false)
@@ -2869,6 +3848,9 @@ window.__ModuleLoader__.load({
               onClick: () => { setChatError(''); void newWorkflow() },
             }, t('chat.recreate')))
           : null,
+        routerOps.length
+          ? h('button', { className: 'sa-chatops', title: '主控自己发起、等待审批的破坏性操作，点击查看', onClick: () => setDock({ op: routerOps[0] }) }, `主控待审批 ${routerOps.length} · 点击处理`)
+          : null,
         h('div', {
           className: 'sa-scroll',
           ref: chatScrollRef,
@@ -2889,25 +3871,58 @@ window.__ModuleLoader__.load({
               activeTurn,
               branching,
               onBranch: doBranch,
+              ops: sessionOps,
+              allowPill: index === lastOpRowIndex,
+              onOpenOp: (op) => setDock({ op }),
             }))),
         h(ChatRail, { turns: railTurns, scrollRef: chatScrollRef, t }),
         h('div', { className: 'sa-compose' },
           staged.length || uploading
             ? h('div', { className: 'sa-staged' },
               uploading ? h('span', { className: 'sa-hint' }, t('chat.uploading')) : null,
-              staged.map((item) => h('span', { className: 'sa-chip', key: item.id },
-                `📎 ${item.name}`,
+              staged.map((item) => h('span', { className: 'sa-chip' + (item.preview ? ' sa-chip-img' : ''), key: item.id, title: item.name },
+                item.preview
+                  ? h('img', {
+                    src: item.preview,
+                    alt: item.name,
+                    title: '双击预览',
+                    onDoubleClick: (event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      setImagePreview({ id: item.id, name: item.name, url: item.preview })
+                    },
+                  })
+                  : '📎',
+                h('span', { className: 'sa-chip-name' }, item.name),
                 h('button', {
                   className: 'sa-chip-x',
                   title: t('files.remove'),
-                  onClick: () => setStaged((list) => list.filter((entry) => entry.id !== item.id)),
+                  onClick: () => setStaged((list) => {
+                    if (item.preview) { try { URL.revokeObjectURL(item.preview) } catch { /* ignore */ } }
+                    return list.filter((entry) => entry.id !== item.id)
+                  }),
                 }, '×'))))
             : null,
           h('textarea', {
+            ref: inputRef,
             className: 'sa-input',
             value: draft,
             placeholder: t('chat.placeholder'),
-            onChange: (event) => setDraft(event.target.value),
+            rows: 1,
+            onPaste: (event) => {
+              const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file && file.size > 0)
+              if (!files.length) return
+              event.preventDefault()
+              void attachFiles(files)
+            },
+            onChange: (event) => {
+              const value = event.target.value
+              setDraft(value)
+              writeDraft(routerId, value)
+              const el = event.target
+              el.style.height = 'auto'
+              el.style.height = Math.min(el.scrollHeight, 168) + 'px'
+            },
             onKeyDown: (event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
                 event.preventDefault()
@@ -3046,6 +4061,7 @@ window.__ModuleLoader__.load({
               onDoubleClick: (event) => { event.stopPropagation(); startRename(item) },
             },
             h('div', { className: 'sa-wf-line' },
+              workflowBusy(item.sessionId) ? h(WorkflowSpinner, { label: t('chat.running') }) : null,
               renaming && renaming.sessionId === item.sessionId
                 ? h('input', {
                   className: 'sa-wf-input',
@@ -3124,10 +4140,12 @@ window.__ModuleLoader__.load({
                   ? h('span', { className: 'sa-approval-reason', title: `${t('approvals.reason')}: ${approval.reason}` }, approval.reason)
                   : null,
                 h('span', { className: 'sa-spacer' }),
-                h('button', { className: 'sa-btn primary', onClick: () => void act('approval-answer', { requestId: approval.id, decision: 'allow' }) }, t('approvals.allow')),
-                h('button', { className: 'sa-btn', onClick: () => void act('approval-answer', { requestId: approval.id, decision: 'reject' }) }, t('approvals.reject'))))))
+                h('button', {
+                  className: 'sa-btn',
+                  onClick: (event) => { event.stopPropagation(); setDecide({ kind: 'approval', item: approval }) },
+                }, t('ops.detail'))))))
           : null,
-        error ? h('div', { className: 'sa-error' }, error) : null,
+        error ? h('div', { className: 'sa-error' }, h('span', { style: { flex: 1, minWidth: 0 } }, error), h('button', { className: 'sa-errx', title: '关闭提示', onClick: () => setError('') }, '×')) : null,
         capabilities.length
           ? h('div', { className: 'sa-card' },
             h('div', { className: 'sa-approval-head', style: { marginBottom: '2px' } },
@@ -3144,31 +4162,40 @@ window.__ModuleLoader__.load({
                   `${ticket.title}${request.target ? ' · ' + request.target : ''}${request.reason ? ' · ' + request.reason : ''}`),
                 h('div', { className: 'sa-approval-head' },
                   h('span', { className: 'sa-spacer' }),
-                  h('button', { className: 'sa-btn primary', onClick: () => void act('capability-answer', { ticketId: ticket.id, decision: 'grant' }) }, t('capability.grant')),
-                  h('button', { className: 'sa-btn', onClick: () => void act('capability-answer', { ticketId: ticket.id, decision: 'deny' }) }, t('capability.deny'))))
+                  h('button', {
+                    className: 'sa-btn',
+                    onClick: (event) => { event.stopPropagation(); setDecide({ kind: 'capability', item: ticket }) },
+                  }, t('ops.detail'))))
             }))
           : null,
         pendingOps.length
           ? h('div', { className: 'sa-card' },
             h('div', { className: 'sa-approval-head', style: { marginBottom: '2px' } },
               h('span', { className: 'sa-card-title', style: { marginBottom: 0 } }, `${t('ops.title')} (${pendingOps.length})`)),
-            pendingOps.map((op) => h('div', { className: 'sa-approval', key: op.id },
+            pendingOps.map((op) => h('div', { className: 'sa-approval', key: op.id, style: { cursor: 'pointer' }, onClick: () => setDock({ op }) },
               h('div', { className: 'sa-approval-head' },
                 h('span', { className: 'sa-dot', style: { background: DOT.pending } }),
                 h('span', { className: 'sa-approval-title' }, op.kind === 'shell' ? t('ops.kindShell') : t('ops.kindOverwrite')),
-                h('span', { className: 'sa-badge' }, op.ticketId || t('approvals.scope.router'))),
+                h('span', { className: 'sa-badge', title: `${t('owner.workflow')}：${opWorkflowText(op)} · ${t('owner.ticket')}：${opTicketText(op)}` }, opWorkflowText(op))),
+              h('div', { className: 'sa-hint', style: { margin: '0 0 2px' } }, `${t('owner.workflow')}：${opWorkflowText(op)} · ${t('owner.ticket')}：${opTicketText(op)}`),
               h('div', { className: 'sa-hint', style: { margin: '2px 0 4px', wordBreak: 'break-all' } }, String(op.detail || '').replace(/\s+/g, ' ').slice(0, 260)),
               op.path ? h('div', { className: 'sa-hint', style: { margin: '0 0 4px', wordBreak: 'break-all' } }, op.path) : null,
               h('div', { className: 'sa-approval-head' },
                 h('span', { className: 'sa-spacer' }),
-                h('button', { className: 'sa-btn primary', onClick: () => void act('ops-answer', { opId: op.id, decision: 'allow' }) }, t('ops.allow')),
-                h('button', { className: 'sa-btn', onClick: () => void act('ops-answer', { opId: op.id, decision: 'deny' }) }, t('ops.deny'))))))
+                h('button', {
+                  className: 'sa-btn',
+                  onClick: (event) => { event.stopPropagation(); setDock({ op }) },
+                }, t('ops.detail') || '审批详情')))))
           : null,
         h('div', { className: 'sa-ticket-tools' },
           h('span', { className: 'sa-hint' }, boardAll ? t('workflow.allHint') : `${t('board.tickets')} ${tickets.length}`),
           h('span', { className: 'sa-spacer' }),
           h('button', {
-            className: 'sa-btn' + (ticketFilter === 'active' ? ' primary' : ''),
+            className: 'sa-btn' + (approvalPaused ? '' : ' primary'),
+            title: '开关本工作流破坏性行为的审批：关闭后直接放行，但仍会静默备份到破坏性记录',
+            onClick: () => void act('approval-switch', { workflowId: branchRoot || routerId, enabled: approvalPaused }),
+          }, approvalPaused ? '审批：已放权' : '审批：开启'),
+          h('button', { className: 'sa-btn' + (ticketFilter === 'active' ? ' primary' : ''),
             onClick: () => setTicketFilter('active'),
           }, t('board.filterActive')),
           h('button', {
@@ -3176,11 +4203,16 @@ window.__ModuleLoader__.load({
             onClick: () => setTicketFilter('archived'),
           }, t('board.filterArchived')),
           h('button', {
-            className: 'sa-btn' + (boardAll ? ' primary' : ''),
-            title: t('workflow.allHint'),
+            className: 'sa-btn sa-allbtn' + (boardAll ? ' primary' : ''),
+            title: `${t('workflow.allHint')} · build ${snapshot?.build ?? '?'} · client ${CLIENT_BUILD}`,
             onClick: () => setBoardAll((value) => !value),
-          }, `${t('workflow.all')}（${allStats.total}）`),
-          h(StatDots, { stats: allStats })),
+          }, h('span', { className: 'sa-allbtn-body' },
+            `${t('workflow.all')}（${allStats.total}）`,
+            h(StatDots, { stats: allStats }))),
+          h('button', { className: 'sa-btn', title: '记录整个插件的破坏性行为与备份，按时间成树，可回滚', onClick: () => setHistoryOpen(true) }, '破坏性记录'),
+          routerOps.length
+            ? h('button', { className: 'sa-btn sa-capsule-approve', title: '主控自己发起、等待审批的破坏性操作', onClick: () => setDock({ op: routerOps[0] }) }, `主控待审批 ${routerOps.length}`)
+            : null),
         h('div', { className: 'sa-tickets', ref: ticketsRef },
           tickets.length === 0
             ? h('div', { className: 'sa-empty' }, t('board.empty'))
@@ -3191,6 +4223,8 @@ window.__ModuleLoader__.load({
               ctx,
               presets,
               act,
+              ops: opsByTicket.get(ticket.id) ?? [],
+              onOps: (op) => setDock({ op }),
               workflow: boardAll ? (workflowLabels[ticket.routerSessionId] || '—') : '',
             })))),
         h('div', { className: 'sa-card sa-memory' },
@@ -3219,6 +4253,44 @@ window.__ModuleLoader__.load({
                         }, '×'))))
                     : null))))
             : null),
+        dock ? h(OpDock, { dock, t, act, ctx, onClose: () => setDock(null), tickets: ticketListForLabel, workflowLabels }) : null,
+        decide
+          ? h('div', { className: 'sa-dock-overlay', onClick: () => setDecide(null) },
+            h('div', { className: 'sa-dock', onClick: (event) => event.stopPropagation() },
+              h('div', { className: 'sa-dock-head' },
+                h('span', { className: 'sa-dock-title' }, decide.kind === 'capability' ? t('capability.title') : t('approvals.title')),
+                h('span', { className: 'sa-spacer' }),
+                h('button', { className: 'sa-btn', onClick: () => setDecide(null) }, '关闭')),
+              decide.kind === 'capability'
+                ? h('div', null,
+                  h('div', { className: 'sa-hint' }, `${t('owner.workflow')}：${workflowLabels[decide.item.routerSessionId] || '—'} · ${t('owner.ticket')}：${decide.item.id}`),
+                  h('div', { className: 'sa-hint' }, `${decide.item.pendingCapability?.kind === 'writable_dir' ? t('capability.writableDir') : t('capability.fullAccess')}${decide.item.pendingCapability?.target ? ' · ' + decide.item.pendingCapability.target : ''}`),
+                  h('div', { className: 'sa-hint' }, decide.item.pendingCapability?.reason || ''),
+                  h('div', { className: 'sa-approval-head', style: { marginTop: '8px' } },
+                    h('span', { className: 'sa-spacer' }),
+                    h('button', {
+                      className: 'sa-btn primary',
+                      onClick: () => { const target = decide.item; setDecide(null); void act('capability-answer', { ticketId: target.id, decision: 'grant' }) },
+                    }, t('capability.grant')),
+                    h('button', {
+                      className: 'sa-btn',
+                      onClick: () => { const target = decide.item; setDecide(null); void act('capability-answer', { ticketId: target.id, decision: 'deny' }) },
+                    }, t('capability.deny'))))
+                : h('div', null,
+                  h('div', { className: 'sa-hint' }, `${t('approvals.reason')}：${decide.item.reason || '—'}`),
+                  h('div', { className: 'sa-hint' }, `工具：${decide.item.toolName || 'tool'} · ${t('owner.ticket')}：${decide.item.ticketId || t('approvals.scope.router')}`),
+                  h('div', { className: 'sa-approval-head', style: { marginTop: '8px' } },
+                    h('span', { className: 'sa-spacer' }),
+                    h('button', {
+                      className: 'sa-btn primary',
+                      onClick: () => { const target = decide.item; setDecide(null); void act('approval-answer', { requestId: target.id, decision: 'allow' }) },
+                    }, t('approvals.allow')),
+                    h('button', {
+                      className: 'sa-btn',
+                      onClick: () => { const target = decide.item; setDecide(null); void act('approval-answer', { requestId: target.id, decision: 'reject' }) },
+                    }, t('approvals.reject'))))))
+          : null,
+        h(HistoryTree, { open: historyOpen, onClose: () => setHistoryOpen(false), t, ctx, workflowId: branchRoot || routerId, tickets: ticketListForLabel, workflowLabels, pendingOpIds: (pendingOps || []).map((op) => op && op.id).filter(Boolean) }),
         h('div', { className: 'sa-board-bottom' }, h(WorkCanvas, { t })))
 
       return h('div', { className: 'sa-desk' },
@@ -3233,7 +4305,7 @@ window.__ModuleLoader__.load({
             onClick: () => {
               setThinkingOn((value) => {
                 const next = !value
-                try { window.localStorage.setItem('dsh.super-agent.thinking', next ? '1' : '0') } catch { /* ignore */ }
+                try { window.localStorage.setItem('dsh.poor-agent.thinking', next ? '1' : '0') } catch { /* ignore */ }
                 return next
               })
             },
@@ -3255,10 +4327,19 @@ window.__ModuleLoader__.load({
           onAnnotate: (kind, key, text) => { void annotate(kind, key, text) },
           t,
         }),
+        imagePreview
+          ? h('div', {
+            className: 'sa-imagepreview',
+            onClick: () => setImagePreview(null),
+            onDoubleClick: (event) => { event.preventDefault(); setImagePreview(null) },
+          },
+            h('img', { src: imagePreview.url, alt: imagePreview.name, onClick: (event) => event.stopPropagation() }),
+            h('div', { className: 'sa-imagepreview-name' }, imagePreview.name + ' · 点击空白处关闭'))
+          : null,
         viewer ? h(FileViewer, { key: viewer.id, delivery: viewer, t, onClose: () => setViewer(null) }) : null)
     }
 
-    // 浏览器侧没有控制台可查，诊断经 Connection RPC 落到 Host 的 client-log.jsonl。
+    // 浏览器侧没有控制台可查，诊断走 Connection RPC 落到 Host 的 client-log.jsonl。
     function report(ctx, event, extra) {
       try {
         const connection = (typeof ctx.get === 'function' ? ctx.get('connection') : undefined) ?? ctx.connection
@@ -3268,7 +4349,7 @@ window.__ModuleLoader__.load({
           payload: { event, ...extra },
         })).catch(() => {})
       } catch {
-        // 诊断失败不影响面板本身
+        // 诊断失败不影响面板本身。
       }
     }
 
@@ -3278,7 +4359,7 @@ window.__ModuleLoader__.load({
         try {
           report(ctx, 'apply')
           const t = makeT(ctx)
-          // sidebar.panellist / main 由宿主页面声明，必须等插槽出现后再 inject 登记，
+          // 侧栏插槽由宿主页面声明，必须等插槽出现后再登记。
           ctx.effect(() => {
             const stopSidebar = ctx.slots.inject('sidebar.panellist', () => {
               const stop = ctx.slots.register({
@@ -3304,7 +4385,7 @@ window.__ModuleLoader__.load({
               stopMain?.()
               stopSidebar?.()
             }
-          }, 'super-agent: panels')
+          }, 'poor-agent: panels')
         } catch (error) {
           report(ctx, 'apply-error', { message: String(error?.message ?? error) })
           throw error

@@ -87,6 +87,22 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 - **Self-healing storage (v2.2.0)** — a corrupted `kv.state` is restored from `tickets.json` and the damaged copy is
   kept aside; effects / approval files are quarantined instead of silently overwritten.
 
+
+- **Approval gate that actually fires (v3.0.0)** — destructive shell detection moved onto `tools/pre-execute`, so
+  `pwsh` / `bash` / `powershell` are covered however the host shapes `exec.args`; every decision lands in `guard.log`
+  (`shell DENY` / `shell allow` / `shell OVERRIDE`).
+- **Waived mode (v3.0.0)** — the "审批：开启 / 已放权" switch runs destructive commands without a card, while still
+  recording every waived action in the destructive-operation record.
+- **Ticket close (v3.0.0)** — the ⏹ action with a confirmation closes a running ticket and can interrupt its Worker;
+  `phases.jsonl` records `ticket_closed` / `worker_stopped`.
+- **Capability decisions wake the Worker (v3.0.0)** — granting or denying a capability request resumes the Worker through
+  the three-tier wake path, and the decision is also written to `approval-history.json` (`kind=capability`).
+- **Source diff in the approval dock (v3.0.0)** — overwrite/edit operations show a real before/after diff with `+N/-M`
+  counts; shell commands that can be statically analysed (`Set-Content`, `Out-File`, `Add-Content -Value`) show a diff too,
+  otherwise the target file's current content is shown.
+- **One-button approval cards (v3.0.0)** — cards keep a single "审批详情" entry; the dock holds the editable command and the
+  allow / allow-once / reject decisions.
+
 ## Requirements and compatibility
 
 | Item | Requirement |
@@ -103,7 +119,7 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 
 ```powershell
 # Pinned to the release commit. Requires git on PATH — the DSH desktop app does not bundle git.
-dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v2.3.0"
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.0"
 ```
 
 **Restart DSH** afterwards (Host-side tools, the state endpoint and the presets load at startup; hot reload is not
@@ -111,9 +127,9 @@ enough), then refresh the page. The **"Poor Agent"** sidebar entry means it is l
 
 ### From a local tarball (no git, no network)
 
-1. Download `dsh-poor-agent-2.3.0.tgz` from the Releases page, or build it yourself with `npm pack`.
+1. Download `dsh-poor-agent-3.0.0.tgz` from the Releases page, or build it yourself with `npm pack`.
 2. DSH → **Settings → Plugins** → install, and paste the **absolute** path of the `.tgz` — for example
-   `C:\tmp\dsh-poor-agent-2.3.0.tgz`.
+   `C:\tmp\dsh-poor-agent-3.0.0.tgz`.
 3. Restart DSH, then refresh the page.
 
 > The plugin ships as a bundle (`dsh.bundle.patch` + `dsh.client`). Installation inserts two presets and a host row;
@@ -303,8 +319,8 @@ The `config` block on the bundle row (defaults are usually fine):
 | --- | --- | --- | --- |
 | `role` | `router` / `worker` / `host` | `router` | Which half to load. The bundle inserts all three; users normally do not touch this |
 | `maxWorkers` | integer 1–8 | `5` | Concurrent Worker limit; `ticket_create` fails fast when exceeded |
-| `workerPreset` | string | `super-agent-worker` | Preset id used for new Workers |
-| `storeDir` | string | `~/.dsh/super-agent` | Where tickets, memory, and logs live (`$DSH_HOME` wins when set) |
+| `workerPreset` | string | `poor-agent-worker` | Preset id used for new Workers |
+| `storeDir` | string | `~/.dsh/poor-agent` | Where tickets, memory, and logs live (`$DSH_HOME` wins when set) |
 | `wakeMergeMs` | integer 50–60000 | `3000` | Wake-card merge window; cards raised inside it are injected as one message |
 | `wakeFastMs` | integer 0–60000 | `800` | How long a single card waits at most before injection (never above `wakeMergeMs`); `0` restores plain window batching |
 | `maxAttempts` | integer 1–9 | `3` | Per-ticket cap on `ticket_retry` |
@@ -319,18 +335,18 @@ The `config` block on the bundle row (defaults are usually fine):
 Example:
 
 ```yaml
-- id: super-agent
+- id: poor-agent
   name: dsh-poor-agent
   config:
     role: router
     maxWorkers: 5
-    workerPreset: super-agent-worker
+    workerPreset: poor-agent-worker
     wakeMergeMs: 3000
 ```
 
 ## Data and storage
 
-Everything under `storeDir` (default `~/.dsh/super-agent`):
+Everything under `storeDir` (default `~/.dsh/poor-agent`):
 
 | File | Purpose |
 | --- | --- |
@@ -371,7 +387,7 @@ Open **"Poor Agent"** in the sidebar:
 - **Active / Archived filter** — closed one-shot tickets move to the archived view instead of piling up on the board.
 - **Approval expiry** — unanswered permission cards are cancelled after 30 minutes and the Worker is released.
 - **Delivery history** — the board keeps the latest 200 delivery records and shows the latest 50.
-- **Local-only workbench state** — the canvas lives in browser localStorage (`dsh.super-agent.canvas.v1`); workflow titles live under `sessions` in `tickets.json`.
+- **Local-only workbench state** — the canvas lives in browser localStorage (`dsh.poor-agent.canvas.v1`); workflow titles live under `sessions` in `tickets.json`.
 
 On first open, if no session is bound yet, the workbench creates and binds a Router-preset session automatically.
 
@@ -432,7 +448,7 @@ and the Router only sees conclusions. The costs are the dispatch/summary overhea
 deliberately does not pre-solve the task.
 
 **6. How do I uninstall it, and will my tickets be deleted?**
-Remove the plugin in the DSH plugin manager and restart. Ticket data lives in `~/.dsh/super-agent` and is **not**
+Remove the plugin in the DSH plugin manager and restart. Ticket data lives in `~/.dsh/poor-agent` and is **not**
 deleted by uninstalling; remove that directory yourself once you are sure. The playground canvas is stored in
 browser localStorage — clear site data to drop it.
 

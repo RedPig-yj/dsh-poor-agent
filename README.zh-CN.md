@@ -70,6 +70,15 @@ Poor Agent 把「编排」从「执行」里拆出来：
 - 未知 RPC 方法返回 `bad-request`（此前静默返回全量快照）；
 - Worker 改 `delivery: 'caller'`，完成通知只走 `[worker_report]`，不再重复唤醒主控。
 
+## 3.0.0 审批网关与源码对比（2026-12-07）
+
+- **破坏性命令护栏重做**：判定改挂 `tools/pre-execute`，`pwsh` / `bash` / `powershell` 一致生效，判定写 `guard.log`。
+- **放权开关**：「审批：开启 / 已放权」，放权后不弹卡但仍记账。
+- **工单关闭**：`ticket-close`，可中断 Worker，记 `ticket_closed` / `worker_stopped`。
+- **能力申请必唤醒**：批准/拒绝都唤醒 Worker，并写入 `approval-history.json`（`kind=capability`）。
+- **审批详情源码对比**：覆盖/编辑显示前后 diff（+N/-M）；可静态推断的 shell 命令同样给 diff，否则显示目标文件当前内容。
+- **破坏性**：插件改名 `dsh-poor-agent`，存储 `.dsh/poor-agent`、RPC `/api/dsh-poor-agent/state`、localStorage 前缀变更。
+
 ## 2.3.0 会话分支与会话树（2026-12-04）
 
 - **任意一轮都能分叉**：主控每轮回复下面有「在新会话中分支」按钮，基于该轮快照 `sessions.fork` 新建会话；
@@ -96,7 +105,7 @@ Poor Agent 把「编排」从「执行」里拆出来：
 
 ```powershell
 # 锁定到发布提交。需要本机 PATH 里有 git —— DSH 桌面端不自带 git。
-dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v2.3.0"
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.0"
 ```
 
 装完**重启 DSH**（Host 侧的工具、状态接口和预设只在启动时加载，热重载不生效），然后刷新页面：侧栏出现
@@ -104,8 +113,8 @@ dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v2.3.0"
 
 ### 从本地 tgz 安装（无 git、无外网）
 
-1. 从 Releases 页下载 `dsh-poor-agent-2.3.0.tgz`，或自己跑 `npm pack` 打一个。
-2. DSH → **设置 → 插件** → 安装，粘贴该 `.tgz` 的**绝对路径**，例如 `C:\tmp\dsh-poor-agent-2.3.0.tgz`。
+1. 从 Releases 页下载 `dsh-poor-agent-3.0.0.tgz`，或自己跑 `npm pack` 打一个。
+2. DSH → **设置 → 插件** → 安装，粘贴该 `.tgz` 的**绝对路径**，例如 `C:\tmp\dsh-poor-agent-3.0.0.tgz`。
 3. 重启 DSH，刷新页面。
 
 > 插件以 bundle 形式发布（`dsh.bundle.patch` + `dsh.client`），安装时会自动插入两个预设和一个 Host 行，

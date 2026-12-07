@@ -7,8 +7,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { apply } from '../index.js'
 
-const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'super-agent-host-'))
-const storeDir = path.join(dir, 'super-agent')
+const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'poor-agent-host-'))
+const storeDir = path.join(dir, 'poor-agent')
 await fsp.mkdir(storeDir, { recursive: true })
 await fsp.writeFile(path.join(storeDir, 'tickets.json'), JSON.stringify({
   version: 1,
@@ -269,6 +269,15 @@ if (!writableRoots.some((item) => item.root === extraDir && item.sessionId === '
 if (!sentMessages.some((item) => item.targetId === 'sess-worker-cap')) {
   throw new Error('FAIL: worker was not woken after grant')
 }
+// r34：能力申请裁决必须进审批历史（此前只写 phases.jsonl，前台审计看不到）。
+const historyFile = path.join(storeDir, 'approval-history.json')
+const historyDoc = JSON.parse(await fsp.readFile(historyFile, 'utf8'))
+const capHistory = (historyDoc.entries || []).find((item) => item && item.kind === 'capability' && item.ticketId === 'T-cap1')
+if (!capHistory) throw new Error('FAIL: capability decision not recorded in approval-history')
+if (capHistory.approved !== true) throw new Error('FAIL: capability history approved flag')
+if (capHistory.capabilityTarget !== extraDir) throw new Error('FAIL: capability history target')
+if (String(capHistory.note || '') !== '能力申请已批准') throw new Error('FAIL: capability history note')
+console.log('ok: capability decision recorded in approval-history')
 const capDenied = await callRpc('capability-answer', { ticketId: 'T-cap1', decision: 'grant' })
 if (!capDenied || capDenied.ok !== false) throw new Error('FAIL: second answer must fail (no pending request)')
 // 收尾：把能力测试工单置为结束，避免影响后面的工作流删除断言。

@@ -12,9 +12,11 @@ async function check(name, fn) {
   try { await fn(); results.push('ok: ' + name) } catch (e) { results.push('FAIL: ' + name + ' -> ' + (e?.message ?? e)) }
 }
 
-const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'super-agent-regression-'))
-const storeDir = path.join(root, 'super-agent')
+const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'poor-agent-regression-'))
+const storeDir = path.join(root, 'poor-agent')
 await fsp.mkdir(storeDir, { recursive: true })
+await fsp.mkdir(path.join(storeDir, 'notes'), { recursive: true })
+await fsp.writeFile(path.join(storeDir, 'notes', 'wk.txt'), 'before', 'utf8')
 const now = new Date().toISOString()
 const older = new Date(Date.now() - 60_000).toISOString()
 const seedTickets = (tickets) => fsp.writeFile(path.join(storeDir, 'tickets.json'), JSON.stringify({
@@ -36,6 +38,11 @@ await seedTickets([
     attempts: 1, createdAt: older, updatedAt: older, closedAt: older, reports: [],
   },
   {
+    id: 'T-wk', title: 'worker ticket', brief: 'p', status: 'running', stage: 'working', stageGroup: 'working',
+    summary: '', cwd: null, workerName: 'worker-wktest', workerSessionId: 'sess-wk', routerSessionId: 'sess-r1',
+    attempts: 1, createdAt: older, updatedAt: now, closedAt: null, reports: [],
+  },
+  {
     id: 'T-closed', title: 'closed one', brief: 'p', status: 'done', stage: 'finished', stageGroup: 'ended',
     summary: 'closed', cwd: null, workerName: 'w2', workerSessionId: 'sess-w2', routerSessionId: 'sess-r1',
     attempts: 1, createdAt: older, updatedAt: older, closedAt: older, archivedAt: older, reports: [],
@@ -47,12 +54,21 @@ const handlers = new Map()
 const prompts = []
 const routerTools = new Map()
 
+const files = new Map()
+const absOf = (filePath) => path.join(storeDir, filePath)
+files.set(absOf('notes/a.txt'), 'before')
+files.set(absOf('replay.txt'), '')
+files.set(absOf('notes/wk.txt'), 'before')
 const fsMock = {
-  async resolve(filePath) { return filePath },
-  async stat() { return { version: 1, size: 10 } },
-  async readText() { return 'before' },
-  async writeText() { return { written: true } },
-  async editText() { return { replacements: 1 } },
+  async resolve(filePath) { return absOf(filePath) },
+  async stat(target) { return files.has(String(target)) ? { version: 1, size: 10 } : null },
+  async readText(target) { return files.get(String(target)) ?? '' },
+  async writeText(target, content) { files.set(String(target), content); return { written: true } },
+  async editText(target, { oldString, newString, replaceAll }) {
+    const current = files.get(String(target)) ?? ''
+    files.set(String(target), replaceAll ? current.split(oldString).join(newString) : current.replace(oldString, newString))
+    return { replacements: 1 }
+  },
 }
 
 const routerCtx = {
@@ -129,7 +145,7 @@ await check('edit on existing file is blocked and queued', async () => {
   } catch (e) { error = e }
   if (!error || !String(error.message).includes('DESTRUCTIVE_APPROVAL_REQUIRED')) throw new Error('not blocked: ' + (error ? error.message : 'no error'))
   const ops = await readOps()
-  if (!ops.some((op) => op.kind === 'edit' && op.path === 'notes/a.txt')) throw new Error('op not queued: ' + JSON.stringify(ops))
+  if (!ops.some((op) => op.kind === 'edit' && String(op.path).replace(/\\/g,'/').endsWith('notes/a.txt'))) throw new Error('op not queued: ' + JSON.stringify(ops))
 })
 
 // ---- 3. ops-answer 对不存在工单不落放行（P2 / H-10） ----
@@ -143,6 +159,66 @@ await check('ops-answer with missing ticket writes nothing', async () => {
   if (!after.some((op) => op.id === 'O-ghost')) throw new Error('pending op removed despite failure')
   const allow = await readAllow()
   if (allow.some((item) => item.path === 'ghost.txt')) throw new Error('allow written for missing ticket')
+})
+
+// ---- 3c. 允许一次 = 真正重放被拦下的写入（R2/R4 的根因修复） ----
+await check('ops-answer allow replays the queued write', async () => {
+  let error = null
+  try {
+    await routerTools.get('write').execute({ file_path: 'replay.txt', content: 'replayed' }, { agent: { id: 'sess-r1', session: { cwd: storeDir } } })
+  } catch (e) { error = e }
+  if (!error) throw new Error('not blocked')
+  const ops = await readOps()
+  const op = ops.find((item) => item.kind === 'overwrite' && String(item.path).replace(/\\/g,'/').endsWith('replay.txt'))
+  if (!op) throw new Error('op missing: ' + JSON.stringify(ops))
+  const result = await callRpc('ops-answer', { opId: op.id, decision: 'allow' })
+  if (result.ok !== true) throw new Error(JSON.stringify(result))
+  const written = await fsp.readFile(path.join(storeDir, 'replay.txt'), 'utf8')
+  if (written !== 'replayed') throw new Error('file not replayed: ' + written)
+})
+
+// ---- 3b. 已失效操作：裁决幂等成功（前端不再报「已处理或已失效」） ----
+await check('ops-answer for missing op returns stale ok', async () => {
+  const result = await callRpc('ops-answer', { opId: 'O-does-not-exist', decision: 'deny' })
+  if (result.ok !== true || result.value?.stale !== true) throw new Error(JSON.stringify(result))
+})
+
+// ---- 12. 同路径两次不同写入都保留在队列（R5：计数与多审批） ----
+await check('two different writes to one path keep two queued ops', async () => {
+  const exec = { agent: { id: 'sess-r1', session: { cwd: storeDir } } }
+  await routerTools.get('write').execute({ file_path: 'notes/dup.txt', content: 'one' }, exec)
+  await routerTools.get('write').execute({ file_path: 'notes/dup.txt', content: 'two' }, exec).catch(() => {})
+  await routerTools.get('write').execute({ file_path: 'notes/dup.txt', content: 'three' }, exec).catch(() => {})
+  const state = await callRpc('state', {})
+  const ops = (state.value?.pendingOps ?? []).filter((op) => String(op?.path ?? '').replace(/\\/g, '/').endsWith('notes/dup.txt'))
+  if (ops.length !== 2) throw new Error('expected 2 queued ops, got ' + ops.length)
+})
+
+// ---- 13. 写入内容与现状一致时不拦截（R5：批准后死循环） ----
+await check('writing identical content is not destructive', async () => {
+  const exec = { agent: { id: 'sess-r1', session: { cwd: storeDir } } }
+  await routerTools.get('write').execute({ file_path: 'notes/same.txt', content: 'same' }, exec)
+  const before = (await readOps()).length
+  const result = await routerTools.get('write').execute({ file_path: 'notes/same.txt', content: 'same' }, exec)
+  if (!result) throw new Error('identical write should pass')
+  const after = (await readOps()).length
+  if (after !== before) throw new Error('identical write should not queue')
+})
+
+// ---- 14. Worker 上下文 id/name 对不上时，裁决仍按 workerSessionId 归到工单（R4） ----
+await check('worker op is attributed by session id when agent id differs', async () => {
+  const exec = { agent: { id: 'agent-unknown', name: 'display-name', session: { id: 'sess-wk', cwd: storeDir } } }
+  const before = (await readOps()).length
+  await routerTools.get('write').execute({ file_path: 'notes/wk.txt', content: 'after' }, exec).catch(() => {})
+  const ops = await readOps()
+  if (ops.length !== before + 1) throw new Error('op not queued')
+  const op = ops[ops.length - 1]
+  if (op.ticketId !== null && op.ticketId !== undefined) throw new Error('expected null ticketId at queue time, got ' + op.ticketId)
+  const result = await callRpc('ops-answer', { opId: op.id, decision: 'allow' })
+  if (!result?.ok) throw new Error('ops-answer failed: ' + JSON.stringify(result))
+  const tickets = await readTickets()
+  const ticket = (tickets.tickets ?? tickets).find((item) => item.id === 'T-wk')
+  if (ticket.status !== 'running' || ticket.stage !== 'ops-granted') throw new Error('ticket not resumed: ' + ticket.status + '/' + ticket.stage)
 })
 
 // ---- 4. 未知 RPC 显式报错（P2 / H-11） ----
