@@ -179,6 +179,10 @@ function writeDraft(sessionId, value) {
         'ops.deny': '拒绝',
         'ops.kindShell': '删除/移动命令',
         'ops.kindOverwrite': '覆盖已有文件',
+        'ops.confirm': '确认',
+        'ops.viewDetail': '查看详情',
+        'ops.execDetail': '执行细节',
+        'ops.changeDetail': '改动细节',
         'owner.workflow': '工作流',
         'owner.ticket': '工单',
         'owner.noTicket': '主控直接操作（无工单）',
@@ -414,6 +418,10 @@ function writeDraft(sessionId, value) {
         'ops.deny': 'Deny',
         'ops.kindShell': 'Delete/move command',
         'ops.kindOverwrite': 'Overwrite existing file',
+        'ops.confirm': 'Confirm',
+        'ops.viewDetail': 'View details',
+        'ops.execDetail': 'Execution details',
+        'ops.changeDetail': 'Changes',
         'owner.workflow': 'Workflow',
         'owner.ticket': 'Ticket',
         'owner.noTicket': 'Router direct (no ticket)',
@@ -766,7 +774,7 @@ function writeDraft(sessionId, value) {
       .sa-canvas-svg { display:block; width:100%; height:100%; touch-action:none; }
       .sa-canvas-hint { position:absolute; left:12px; bottom:10px; font-size:11px; padding:3px 8px; border-radius:6px; background:rgba(255,255,255,.92); color:var(--dsw-alias-label-secondary,#6b7280); box-shadow:0 1px 3px rgba(0,0,0,.08); }
       .sa-canvas-foot { padding:4px 12px; font-size:10.5px; line-height:1.4; color:var(--dsw-alias-label-secondary,#6b7280); border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.06)); }
-      .sa-scroll { flex:1; min-height:0; overflow:auto; padding:16px 20px; }
+      .sa-scroll { flex:1; min-height:0; overflow:auto; padding:18px 24px 22px; }
     .sa-rail { position:absolute; top:50%; right:6px; transform:translateY(-50%); width:28px; z-index:6; pointer-events:none; }
     .sa-rail-frame { position:relative; max-height:min(46vh,420px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; padding:6px 0; pointer-events:auto; }
     .sa-rail-frame::-webkit-scrollbar { display:none; }
@@ -794,6 +802,18 @@ function writeDraft(sessionId, value) {
 .sa-dock-code { margin:6px 0; padding:8px; border-radius:6px; background:var(--dsw-alias-bg-base,#f8f8f8); font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px; line-height:1.45; white-space:pre; overflow:auto; max-height:220px; }
     .sa-dock-code .d-del { background:#fef2f2; color:#b91c1c; }
     .sa-dock-code .d-add { background:#f0fdf4; color:#15803d; }
+    .sa-detail { display:grid; grid-template-columns:64px minmax(0,1fr); gap:2px 8px; margin:4px 0 0; font-size:12px; }
+    .sa-detail-k { color:var(--dsw-alias-label-secondary,#6b7280); }
+    .sa-detail-v { color:var(--dsw-alias-label-primary,#111); word-break:break-all; white-space:pre-wrap; }
+    .sa-diff { margin:4px 0 0; border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); border-radius:6px; overflow:auto; max-height:340px; background:var(--dsw-alias-bg-base,#fff); }
+    .sa-diff-head { display:grid; grid-template-columns:46px minmax(0,1fr) 46px minmax(0,1fr); position:sticky; top:0; z-index:1; background:var(--dsw-alias-bg-layer-2,#f4f4f5); color:var(--dsw-alias-label-secondary,#6b7280); font-size:11px; }
+    .sa-diff-head > span { padding:4px 8px; border-bottom:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); font-weight:600; }
+    .sa-diff-row { display:grid; grid-template-columns:46px minmax(0,1fr) 46px minmax(0,1fr); font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:11px; line-height:1.5; }
+    .sa-diff-ln { padding:1px 4px; text-align:right; color:var(--dsw-alias-label-tertiary,#a1a1aa); background:var(--dsw-alias-bg-layer-2,#fafafa); user-select:none; }
+    .sa-diff-cell { padding:1px 6px; white-space:pre-wrap; word-break:break-word; }
+    .sa-diff-del { background:rgba(220,38,38,.10); color:#b91c1c; }
+    .sa-diff-add { background:rgba(22,163,74,.10); color:#15803d; }
+    .sa-diff-blank { background:repeating-linear-gradient(45deg,transparent,transparent 5px,rgba(120,120,120,.08) 5px,rgba(120,120,120,.08) 10px); }
     .sa-history-overlay { position:fixed; inset:0; z-index:85; display:flex; align-items:center; justify-content:center; background:rgba(15,23,42,.42); }
     .sa-history-card { position:relative; width:min(900px,94vw); max-height:86vh; overflow:auto; background:var(--dsw-alias-bg-overlay,#fff); color:var(--dsw-alias-label-primary,#111); border-radius:12px; box-shadow:0 22px 60px rgba(15,23,42,.3); padding:14px; }
     .sa-history-head { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
@@ -847,51 +867,63 @@ function writeDraft(sessionId, value) {
     .sa-branch { align-self:flex-start; margin-top:2px; border:0; background:transparent; color:var(--dsw-alias-label-tertiary,#9ca3af); font-size:10.5px; cursor:pointer; padding:1px 2px; }
     .sa-branch:hover { color:var(--dsw-alias-state-business-primary,#2563eb); }
     .sa-branch svg { width:11px; height:11px; vertical-align:-1.5px; }
-      .sa-msg { display:flex; flex-direction:column; gap:5px; margin:0 0 18px; }
-      .sa-msg.user { align-items:flex-end; }
-      .sa-who { font-size:10.5px; letter-spacing:.02em; color:var(--dsw-alias-label-tertiary,#9ca3af); padding:0 2px; }
+      .sa-msg { position:relative; display:flex; flex-direction:column; gap:4px; margin:0 0 22px; }
+      .sa-msg.assistant { max-width:min(100%,78ch); }
+      .sa-msg.user { align-items:flex-end; margin-top:10px; }
+      .sa-msg.assistant.final { padding:12px 14px 11px; border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.07)); border-radius:12px; background:var(--dsw-alias-bg-layer-1,#fff); box-shadow:0 1px 2px rgba(0,0,0,.03); }
+      .sa-who { font-size:10px; letter-spacing:.02em; color:var(--dsw-alias-label-tertiary,#9ca3af); padding:0 1px; }
       .sa-msg.user .sa-who { text-align:right; }
-      .sa-bubble { white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.6; padding:8px 12px; border-radius:12px 12px 4px 12px; background:var(--dsw-alias-brand-primary-weak,rgba(59,130,246,.10)); max-width:86%; }
-      .sa-think { margin:0 0 8px; border-left:2px solid var(--dsw-alias-border-l2,#e5e7eb); padding:3px 10px; }
-      .sa-think-head { cursor:pointer; font-size:11px; color:var(--dsw-alias-label-tertiary,#9ca3af); }
-      .sa-think-body { white-space:pre-wrap; color:var(--dsw-alias-label-caption,#71717a); font-size:12px; line-height:1.65; margin-top:4px; max-height:240px; overflow:auto; }
+      .sa-msg-actions { display:flex; align-items:center; gap:2px; margin-top:2px; opacity:0; transition:opacity .12s ease; }
+      .sa-msg:hover .sa-msg-actions, .sa-msg:focus-within .sa-msg-actions { opacity:1; }
+      .sa-msg.user .sa-msg-actions { justify-content:flex-end; }
+      .sa-msg-actions .sa-copy, .sa-msg-actions .sa-branch { align-self:center; margin-top:0; }
+      .sa-bubble { white-space:normal; word-break:break-word; font-size:13.5px; line-height:1.7; padding:9px 13px; border-radius:12px 12px 4px 12px; background:var(--dsw-alias-brand-primary-weak,rgba(59,130,246,.10)); max-width:min(86%,74ch); }
+      .sa-bubble .sa-md { font-size:13.5px; line-height:1.7; }
+      .sa-think { margin:0 0 10px; }
+      .sa-think-head { cursor:pointer; display:inline-flex; align-items:center; gap:4px; font-size:10.5px; color:var(--dsw-alias-label-tertiary,#9ca3af); padding:2px 8px; border-radius:999px; border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.12)); }
+      .sa-think-head:hover { color:var(--dsw-alias-label-secondary,#4b5563); }
+      .sa-think-body { white-space:pre-wrap; color:var(--dsw-alias-label-caption,#71717a); font-size:11.5px; line-height:1.65; margin-top:6px; padding:8px 10px; border-radius:8px; background:var(--dsw-alias-bg-layer-2,#f6f7f9); max-height:240px; overflow:auto; }
       .sa-router-card { display:flex; flex-direction:column; }
       .sa-router-card .sa-router-head { order:0; }
       .sa-router-card .sa-wf-strip { order:1; }
       .sa-router-card .sa-chips { order:2; }
       .sa-router-card .sa-preset-row { order:3; }
       .sa-router-card > .sa-hint { order:4; }
-      .sa-md { font-size:13.5px; line-height:1.7; color:var(--dsw-alias-label-primary,#1f2937); word-break:break-word; max-width:100%; }
+      .sa-md { font-size:14px; line-height:1.75; color:var(--dsw-alias-label-primary,#1f2937); word-break:break-word; max-width:100%; }
       .sa-md > :first-child { margin-top:0; }
       .sa-md > :last-child { margin-bottom:0; }
-      .sa-md .sa-p { margin:0 0 9px; white-space:pre-wrap; }
-      .sa-md .sa-h { margin:14px 0 6px; font-weight:650; line-height:1.4; }
-      .sa-md .sa-h1 { font-size:16px; }
-      .sa-md .sa-h2 { font-size:15px; }
-      .sa-md .sa-h3 { font-size:14px; }
-      .sa-md .sa-h4 { font-size:13px; }
-      .sa-md .sa-list { margin:4px 0 10px; padding-left:20px; }
-      .sa-md .sa-list li { margin:2px 0; }
-      .sa-md .sa-quote { margin:8px 0; padding:2px 10px; border-left:3px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); color:var(--dsw-alias-label-secondary,#4b5563); }
-      .sa-md .sa-pre { margin:8px 0 10px; position:relative; background:var(--dsw-alias-bg-layer-2,#f6f7f9); border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); border-radius:8px; overflow:auto; }
-      .sa-md .sa-pre code { display:block; padding:10px 12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; line-height:1.55; white-space:pre; }
-      .sa-md .sa-pre-lang { position:absolute; top:0; right:8px; font-size:9.5px; padding:1px 4px; color:var(--dsw-alias-label-tertiary,#9ca3af); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:0 0 4px 4px; }
-      .sa-md .sa-code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; padding:1px 5px; border-radius:4px; background:var(--dsw-alias-bg-layer-2,#f3f4f6); }
+      .sa-md .sa-p { margin:0 0 10px; white-space:pre-wrap; }
+      .sa-md .sa-p.sa-lead { font-size:14.5px; font-weight:550; letter-spacing:.005em; margin-bottom:12px; }
+      .sa-md .sa-p.sa-summary { margin:0 0 14px; padding:9px 12px; border-left:3px solid var(--dsw-alias-brand-primary,#2563eb); border-radius:0 8px 8px 0; background:var(--dsw-alias-brand-primary-weak,rgba(37,99,235,.07)); font-weight:550; }
+      .sa-md .sa-h { margin:18px 0 8px; font-weight:650; line-height:1.45; letter-spacing:.005em; }
+      .sa-md .sa-h1 { font-size:18px; }
+      .sa-md .sa-h2 { font-size:16.5px; }
+      .sa-md .sa-h3 { font-size:15px; }
+      .sa-md .sa-h4 { font-size:14px; }
+      .sa-md .sa-list { margin:5px 0 11px; padding-left:22px; }
+      .sa-md .sa-list li { margin:4px 0; }
+      .sa-md .sa-quote { margin:9px 0; padding:3px 12px; border-left:3px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14)); color:var(--dsw-alias-label-secondary,#4b5563); }
+      .sa-md .sa-pre { margin:9px 0 12px; position:relative; background:var(--dsw-alias-bg-layer-2,#f6f7f9); border:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); border-radius:8px; overflow:auto; }
+      .sa-md .sa-pre code { display:block; padding:11px 14px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; line-height:1.6; white-space:pre; }
+      .sa-md .sa-pre-lang { position:absolute; top:0; right:8px; font-size:9.5px; padding:1px 5px; color:var(--dsw-alias-label-tertiary,#9ca3af); background:var(--dsw-alias-bg-layer-1,#fff); border-radius:0 0 5px 5px; }
+      .sa-md .sa-code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; padding:1px 5px; border-radius:4px; background:var(--dsw-alias-bg-layer-2,#f3f4f6); }
       .sa-md a { color:var(--dsw-alias-brand-primary,#2563eb); text-decoration:underline; }
-      .sa-md .sa-hr { margin:14px 0; border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); }
-      .sa-md .sa-table-wrap { overflow:auto; margin:8px 0 10px; }
+      .sa-md .sa-hr { margin:16px 0; border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); }
+      .sa-md .sa-table-wrap { overflow:auto; margin:9px 0 12px; }
       .sa-md .sa-table { border-collapse:collapse; font-size:12.5px; min-width:100%; }
-      .sa-md .sa-table th, .sa-md .sa-table td { padding:5px 9px; border-bottom:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); text-align:left; vertical-align:top; }
+      .sa-md .sa-table th, .sa-md .sa-table td { padding:6px 10px; border-bottom:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08)); text-align:left; vertical-align:top; }
       .sa-md .sa-table th { font-weight:600; color:var(--dsw-alias-label-secondary,#4b5563); background:var(--dsw-alias-bg-layer-2,#f7f8fa); }
       .sa-md.live::after { content:''; display:inline-block; width:6px; height:12px; margin-left:2px; vertical-align:-1px; background:var(--dsw-alias-brand-primary,#2563eb); animation:sa-blink 1s steps(2) infinite; }
       @keyframes sa-blink { 50% { opacity:0; } }
-      .sa-tools { margin:0 0 12px; font-size:11.5px; color:var(--dsw-alias-label-secondary,#6b7280); }
-      .sa-tools-head { cursor:pointer; display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:6px; background:var(--dsw-alias-bg-layer-2,#f3f4f6); list-style:none; user-select:none; }
+      .sa-tools { margin:0 0 12px; font-size:11px; color:var(--dsw-alias-label-secondary,#6b7280); }
+      .sa-tools-head { cursor:pointer; display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:999px; border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14)); background:transparent; list-style:none; user-select:none; font-size:10.5px; color:var(--dsw-alias-label-tertiary,#9ca3af); }
       .sa-tools-head::-webkit-details-marker { display:none; }
-      .sa-tools-head:hover { color:var(--dsw-alias-label-primary,#374151); }
+      .sa-tools-head:hover { color:var(--dsw-alias-label-primary,#374151); border-color:var(--dsw-alias-border-l3,rgba(0,0,0,.2)); }
       .sa-tools-icon { font-size:10px; opacity:.7; }
-      .sa-tools-body { margin:6px 0 0 4px; padding-left:9px; border-left:2px solid var(--dsw-alias-border-l1,rgba(0,0,0,.1)); }
-      .sa-tool { font-size:12px; color:var(--dsw-alias-label-secondary,#6b7280); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; padding:3px 0; word-break:break-all; }
+      .sa-tools-think { opacity:.75; }
+      .sa-tools-body { margin:8px 0 0 2px; padding-left:10px; border-left:2px solid var(--dsw-alias-border-l1,rgba(0,0,0,.1)); }
+      .sa-tool-think { font-family:inherit; white-space:pre-wrap; color:var(--dsw-alias-label-caption,#71717a); font-size:11.5px; line-height:1.6; word-break:break-word; }
+      .sa-tool { font-size:11.5px; color:var(--dsw-alias-label-secondary,#6b7280); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; padding:3px 0; word-break:break-all; line-height:1.55; }
       .sa-tool b { font-weight:600; color:var(--dsw-alias-label-primary,#374151); }
       .sa-compose { border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08)); padding:12px 16px 14px; display:flex; flex-direction:column; gap:8px; }
       .sa-chat-drop { outline:2px dashed var(--dsw-alias-brand-primary,#2563eb); outline-offset:-8px; border-radius:12px; }
@@ -2011,6 +2043,61 @@ function diffRows(before, after) {
   return rows
 }
 
+// 把按行 LCS 的 diff 配成左右并排：连续删除与连续新增按顺序左右对齐，中间行两侧同行号。
+function diffSideBySide(before, after) {
+  const rows = diffRows(before, after)
+  const out = []
+  let pendingDel = []
+  let pendingAdd = []
+  let leftNo = 1
+  let rightNo = 1
+  const flush = () => {
+    const count = Math.max(pendingDel.length, pendingAdd.length)
+    for (let i = 0; i < count; i += 1) {
+      const left = i < pendingDel.length ? pendingDel[i] : null
+      const right = i < pendingAdd.length ? pendingAdd[i] : null
+      out.push({
+        left,
+        right,
+        leftNo: left === null ? null : leftNo,
+        rightNo: right === null ? null : rightNo,
+        same: left !== null && right !== null && left === right,
+      })
+      if (left !== null) leftNo += 1
+      if (right !== null) rightNo += 1
+    }
+    pendingDel = []
+    pendingAdd = []
+  }
+  for (const row of rows) {
+    if (row.sign === '-') { pendingDel.push(row.line); continue }
+    if (row.sign === '+') { pendingAdd.push(row.line); continue }
+    flush()
+    out.push({ left: row.line, right: row.line, leftNo, rightNo, same: true })
+    leftNo += 1
+    rightNo += 1
+  }
+  flush()
+  return { rows: out, added: rows.filter((row) => row.sign === '+').length, removed: rows.filter((row) => row.sign === '-').length }
+}
+
+// 并排源码对比：左列改动前、右列改动后，红底为删除、绿底为新增，行号两列独立。
+function DiffView(props) {
+  const { before, after, title, t } = props
+  const diff = diffSideBySide(before, after)
+  return h('div', null,
+    h('div', { className: 'sa-dock-sub' }, `${title || t('ops.changeDetail')}（改动前 ${diff.removed} 行 / 改动后 ${diff.added} 行）`),
+    h('div', { className: 'sa-diff' },
+      h('div', { className: 'sa-diff-head' },
+        h('span', { style: { gridColumn: '1 / span 2' } }, '改动前（源码）'),
+        h('span', { style: { gridColumn: '3 / span 2' } }, '改动后')),
+      diff.rows.map((row, idx) => h('div', { key: idx, className: 'sa-diff-row' },
+        h('span', { className: 'sa-diff-ln' }, row.leftNo === null ? '' : String(row.leftNo)),
+        h('span', { className: 'sa-diff-cell' + (row.left === null ? ' sa-diff-blank' : row.same ? '' : ' sa-diff-del') }, row.left === null ? '' : row.left),
+        h('span', { className: 'sa-diff-ln' }, row.rightNo === null ? '' : String(row.rightNo)),
+        h('span', { className: 'sa-diff-cell' + (row.right === null ? ' sa-diff-blank' : row.same ? '' : ' sa-diff-add') }, row.right === null ? '' : row.right)))))
+}
+
 function OpDock(props) {
   const { dock, t, act, ctx, onClose, tickets, workflowLabels } = props
   const [busy, setBusy] = useState(false)
@@ -2037,36 +2124,35 @@ function OpDock(props) {
       onClose()
     }
   }
+  const detailRow = (label, value) => h('div', { style: { display: 'contents' } },
+    h('span', { className: 'sa-detail-k' }, label),
+    h('span', { className: 'sa-detail-v' }, String(value)))
   return h('div', { className: 'sa-dock-overlay', onClick: onClose },
     h('div', { className: 'sa-dock', onClick: (event) => event.stopPropagation() },
     h('div', { className: 'sa-dock-head' }, h('span', { className: 'sa-dock-title' }, '审批 · ' + title), h('span', { className: 'sa-spacer' }), h('button', { className: 'sa-btn', onClick: onClose }, '关闭')),
-    h('div', { className: 'sa-hint' }, `${t('owner.workflow')}：${workflowName}`),
-    h('div', { className: 'sa-hint', title: owner }, `${t('owner.ticket')}：${owner}`),
-    h('div', { className: 'sa-hint' }, `时间：${time}`),
-    op.path ? h('div', { className: 'sa-hint', style: { wordBreak: 'break-all' } }, `文件：${op.path}`) : null,
-    op.command && op.kind !== 'shell' ? h('div', { style: { margin: '6px 0' } }, h('pre', { className: 'sa-dock-code' }, op.command)) : null,
+    h('div', { className: 'sa-dock-sub', style: { marginTop: '2px' } }, t('ops.execDetail')),
+    h('div', { className: 'sa-detail' },
+      detailRow(t('owner.workflow'), workflowName),
+      detailRow(t('owner.ticket'), owner),
+      detailRow('操作类型', title),
+      op.tool ? detailRow('工具', op.tool) : null,
+      op.path ? detailRow('文件', op.path) : null,
+      op.command ? detailRow('命令', op.command) : null,
+      detailRow('时间', time)),
     op.kind === 'shell'
       ? h('div', { style: { margin: '6px 0' } },
         h('div', { className: 'sa-hint' }, '这条命令会被原样执行；你可以先修改，再批准。'),
         h('textarea', { className: 'sa-opcmd', rows: 3, spellCheck: false, value: command, onChange: (event) => setCommand(event.target.value) }))
       : null,
     (() => {
-      // r33：审批详情默认直接展示源码 —— 覆盖/编辑看改动前后差异，shell 命令看目标文件当前内容。
+      // 详情里的改动细节：优先并排源码对比（左改动前 / 右改动后），再给出目标文件当前内容或判定不了的说明。
       if (op.kind !== 'shell' && (typeof op.before === 'string' || typeof op.after === 'string')) {
-        const rows = diffRows(op.before, op.after)
-        const added = rows.filter((row) => row.sign === '+').length
-        const removed = rows.filter((row) => row.sign === '-').length
-        return h('div', { style: { marginTop: '8px' } },
-          h('div', { className: 'sa-dock-sub' }, '源码对比（改动前 → 改动后，+' + added + ' / -' + removed + '）'),
-          h('pre', { className: 'sa-dock-code', style: { maxHeight: '280px' } }, rows.map((row, idx) => h('div', { key: idx, className: row.sign === '-' ? 'd-del' : row.sign === '+' ? 'd-add' : '' }, row.sign + ' ' + row.line))))
+        return h('div', { style: { marginTop: '4px' } },
+          h(DiffView, { t, before: op.before, after: op.after, title: '文件内容对比' }))
       }
       if (typeof op.targetText === 'string' && typeof op.targetAfter === 'string') {
-        const rows = diffRows(op.targetText, op.targetAfter)
-        const added = rows.filter((row) => row.sign === '+').length
-        const removed = rows.filter((row) => row.sign === '-').length
-        return h('div', { style: { marginTop: '8px' } },
-          h('div', { className: 'sa-dock-sub' }, '源码对比（' + String(op.targetPath || '目标文件') + '，+' + added + ' / -' + removed + '）'),
-          h('pre', { className: 'sa-dock-code', style: { maxHeight: '280px' } }, rows.map((row, idx) => h('div', { key: idx, className: row.sign === '-' ? 'd-del' : row.sign === '+' ? 'd-add' : '' }, row.sign + ' ' + row.line))))
+        return h('div', { style: { marginTop: '4px' } },
+          h(DiffView, { t, before: op.targetText, after: op.targetAfter, title: '目标文件对比 · ' + String(op.targetPath || '') }))
       }
       if (typeof op.targetText === 'string') {
         const exhausted = typeof op.targetSize === 'number' && op.targetSize > op.targetText.length
@@ -2676,7 +2762,7 @@ function ChatRail(props) {
     }
 
     /** Poor Agent 图标（与插件 icon.svg 同形，去掉底色块）。 */
-    const CLIENT_BUILD = 'r35-2026-12-07'
+    const CLIENT_BUILD = 'r36-2026-12-08'
 const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' },
       h('circle', { cx: 32, cy: 18, r: 7, fill: 'currentColor' }),
       h('circle', { cx: 18, cy: 44, r: 6, fill: 'currentColor', opacity: 0.65 }),
@@ -2953,6 +3039,8 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
 
     // ---- chat message rendering -------------------------------------------
     const MD_INLINE = /(\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*)/g
+    // 首段若以「结论 / 总结 / 一句话…」开头，渲染成高亮结论块，方便一眼扫到答案。
+    const MD_SUMMARY = /^\s*(\*\*)?(结论|总结|一句话|摘要|答复|综上|要点|TL;?DR)(\*\*)?\s*[：:]/i
 
     function renderInline(text, keyBase) {
       const out = []
@@ -2986,7 +3074,8 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
     const MD_TABLE_DIV = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/
     const MD_FENCE = /^\s*(```|~~~)/
 
-    function parseMarkdown(text) {
+    function parseMarkdown(text, options) {
+      const leadOn = !options || options.lead !== false
       const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n')
       const blocks = []
       let i = 0
@@ -3067,22 +3156,35 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
           para.push(current.trim())
           i += 1
         }
-        if (para.length) blocks.push(h('p', { key: 'b' + blocks.length, className: 'sa-p' },
-          ...renderInline(para.join('\n'), 'p' + blocks.length)))
+        if (para.length) {
+          // Markdown 的软换行按空格合并；中文之间不留空格，避免一行被硬折成两截。
+          const body = para.join('\n')
+            .replace(/\n+/g, ' ')
+            .replace(/([\u3400-\u9fff\u3000-\u303f])\s+([\u3400-\u9fff\u3000-\u303f])/g, '$1$2')
+          const first = leadOn && blocks.length === 0
+          const summary = first && MD_SUMMARY.test(body)
+          blocks.push(h('p', {
+            key: 'b' + blocks.length,
+            className: 'sa-p' + (first ? (summary ? ' sa-summary' : ' sa-lead') : ''),
+          }, ...renderInline(body, 'p' + blocks.length)))
+        }
       }
       return blocks
     }
 
     function MarkdownMessage(props) {
-      const { text, live } = props
-      const blocks = useMemo(() => parseMarkdown(text), [text])
+      const { text, live, lead } = props
+      const blocks = useMemo(() => parseMarkdown(text, { lead: lead !== false }), [text, lead])
       return h('div', { className: 'sa-md' + (live ? ' live' : '') }, ...blocks)
     }
 
     function groupChat(rows) {
       const out = []
       for (const row of rows) {
-        if (row.kind === 'tool') {
+        // 只有思考、没有正文的中间态，和工具调用一样收进同一条折叠记录，
+        // 否则主控每想一次就多出「Poor Agent · 思考过程」一整行，对话会被撑得很碎。
+        const scaffold = row.kind === 'tool' || (row.kind === 'assistant' && !row.text && !row.live)
+        if (scaffold) {
           const last = out[out.length - 1]
           if (last && last.kind === 'tools') last.items.push(row)
           else out.push({ kind: 'tools', items: [row] })
@@ -3129,10 +3231,22 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
           if (op.command && !args.includes(String(op.command).slice(0, 24))) return false
           return true
         })).sort((a, b) => String(a.at ?? a.id ?? '').localeCompare(String(b.at ?? b.id ?? '')))
+        const toolItems = row.items.filter((item) => item && item.kind === 'tool')
+        // 思考内容只在「显示思考过程」打开时才算数，否则这一组只报工具次数。
+        const thoughtItems = props.thinkingOn
+          ? row.items.filter((item) => item && item.kind === 'assistant')
+          : []
+        if (!toolItems.length && !thoughtItems.length) return null
+        const label = toolItems.length
+          ? t('chat.tools') + ' ' + toolItems.length
+          : t('chat.reasoning') + ' ' + thoughtItems.length
         return h('details', { className: 'sa-tools' },
           h('summary', { className: 'sa-tools-head' },
-            h('span', { className: 'sa-tools-icon' }, '⚙'),
-            h('span', null, t('chat.tools') + ' ' + row.items.length),
+            h('span', { className: 'sa-tools-icon' }, toolItems.length ? '⚙' : '💭'),
+            h('span', null, label),
+            toolItems.length && thoughtItems.length
+              ? h('span', { className: 'sa-tools-think' }, '· ' + t('chat.reasoning') + ' ' + thoughtItems.length)
+              : null,
             props.allowPill && ops.length
               ? h('button', {
                 className: 'sa-capsule-approve',
@@ -3141,28 +3255,39 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
               }, `待审批 ${ops.length}`)
               : null),
           h('div', { className: 'sa-tools-body' },
-            row.items.map((item, index) => h('div', { className: 'sa-tool', key: index },
-              h('b', null, item.name), item.args ? ' ' + item.args : ''))))
+            row.items.map((item, index) => {
+              if (item && item.kind === 'assistant') {
+                return props.thinkingOn
+                  ? h('div', { className: 'sa-tool sa-tool-think', key: index }, item.thinking)
+                  : null
+              }
+              return h('div', { className: 'sa-tool', key: index },
+                h('b', null, item && item.name), item && item.args ? ' ' + item.args : '')
+            })))
       }
       const user = row.kind === 'user'
+      const final = !user && Boolean(row.tail) && !row.live && Boolean(row.text)
       const branchable = Boolean(row.tail)
         && typeof row.seq === 'number'
         && !(props.running && row.turn === props.activeTurn)
+      const copyButton = row.text
+        ? h('button', {
+          type: 'button',
+          className: 'sa-copy',
+          title: t('chat.copy'),
+          onClick: () => { void copyText(row.text).then((ok) => { if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1200) } }) },
+        }, copied ? t('chat.copied') : '⧉ ' + t('chat.copy'))
+        : null
       return h('div', {
-        className: 'sa-msg ' + (user ? 'user' : 'assistant'),
+        className: 'sa-msg ' + (user ? 'user' : 'assistant') + (final ? ' final' : ''),
         'data-turn': user && row.turn !== undefined ? String(row.turn) : undefined,
       },
         h('div', { className: 'sa-who' },
           (user ? t('chat.you') : 'Poor Agent') + ' · ' + fmtTime(row.time) + (row.live ? ' · ' + t('chat.thinking') : '')),
         user
           ? h('div', null,
-            h('div', { className: 'sa-bubble' }, row.text),
-            row.text ? h('button', {
-              type: 'button',
-              className: 'sa-copy',
-              title: t('chat.copy'),
-              onClick: () => { void copyText(row.text).then((ok) => { if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1200) } }) },
-            }, copied ? t('chat.copied') : '⧉ ' + t('chat.copy')) : null)
+            h('div', { className: 'sa-bubble' }, row.text ? h(MarkdownMessage, { text: row.text, lead: false }) : row.text),
+            copyButton ? h('div', { className: 'sa-msg-actions' }, copyButton) : null)
           : h('div', null,
             !user && thinkingOn && row.thinking
               ? h('details', { className: 'sa-think' },
@@ -3170,20 +3295,18 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
                 h('div', { className: 'sa-think-body' }, row.thinking))
               : null,
             row.text ? h(MarkdownMessage, { text: row.text, live: row.live }) : null,
-            row.text ? h('button', {
-              type: 'button',
-              className: 'sa-copy',
-              title: t('chat.copy'),
-              onClick: () => { void copyText(row.text).then((ok) => { if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1200) } }) },
-            }, copied ? t('chat.copied') : '⧉ ' + t('chat.copy')) : null,
-            !user && typeof props.onBranch === 'function'
-              ? h('button', {
-                type: 'button',
-                className: 'sa-branch',
-                title: branchable ? t('chat.branch') : t('chat.branchUnavailable'),
-                disabled: !branchable || Boolean(props.branching),
-                onClick: () => { if (branchable && !props.branching) props.onBranch(row) },
-              }, PA_ICON, ' ' + t('chat.branch'))
+            copyButton || typeof props.onBranch === 'function'
+              ? h('div', { className: 'sa-msg-actions' },
+                copyButton,
+                !user && typeof props.onBranch === 'function'
+                  ? h('button', {
+                    type: 'button',
+                    className: 'sa-branch',
+                    title: branchable ? t('chat.branch') : t('chat.branchUnavailable'),
+                    disabled: !branchable || Boolean(props.branching),
+                    onClick: () => { if (branchable && !props.branching) props.onBranch(row) },
+                  }, PA_ICON, ' ' + t('chat.branch'))
+                  : null)
               : null))
     }
 
@@ -3619,6 +3742,18 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
       for (let i = displayRows.length - 1; i >= 0; i -= 1) {
         const candidate = displayRows[i]
         if (candidate && candidate.kind === 'tools' && (candidate.items || []).some((item) => sessionOps.some((op) => opMatchesItem(op, item)))) { lastOpRowIndex = i; break }
+      }
+
+      // 审批卡上的「确认/拒绝」：同一张卡只受理一次，防止连点重复提交。
+      const answeringRef = useRef(new Set())
+      const answerOnce = async (key, method, payload) => {
+        if (answeringRef.current.has(key)) return
+        answeringRef.current.add(key)
+        try {
+          await act(method, payload)
+        } finally {
+          answeringRef.current.delete(key)
+        }
       }
 
       const act = async (method, payload = {}) => {
@@ -4179,9 +4314,17 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
                   : null,
                 h('span', { className: 'sa-spacer' }),
                 h('button', {
+                  className: 'sa-btn primary',
+                  onClick: (event) => { event.stopPropagation(); void answerOnce('approval:' + approval.id, 'approval-answer', { requestId: approval.id, decision: 'allow' }) },
+                }, t('ops.confirm')),
+                h('button', {
+                  className: 'sa-btn',
+                  onClick: (event) => { event.stopPropagation(); void answerOnce('approval:' + approval.id, 'approval-answer', { requestId: approval.id, decision: 'reject' }) },
+                }, t('ops.deny')),
+                h('button', {
                   className: 'sa-btn',
                   onClick: (event) => { event.stopPropagation(); setDecide({ kind: 'approval', item: approval }) },
-                }, t('ops.detail'))))))
+                }, t('ops.viewDetail'))))))
           : null,
         error ? h('div', { className: 'sa-error' }, h('span', { style: { flex: 1, minWidth: 0 } }, error), h('button', { className: 'sa-errx', title: '关闭提示', onClick: () => setError('') }, '×')) : null,
         capabilities.length
@@ -4201,9 +4344,17 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
                 h('div', { className: 'sa-approval-head' },
                   h('span', { className: 'sa-spacer' }),
                   h('button', {
+                    className: 'sa-btn primary',
+                    onClick: (event) => { event.stopPropagation(); void answerOnce('capability:' + ticket.id, 'capability-answer', { ticketId: ticket.id, decision: 'grant' }) },
+                  }, t('ops.confirm')),
+                  h('button', {
+                    className: 'sa-btn',
+                    onClick: (event) => { event.stopPropagation(); void answerOnce('capability:' + ticket.id, 'capability-answer', { ticketId: ticket.id, decision: 'deny' }) },
+                  }, t('ops.deny')),
+                  h('button', {
                     className: 'sa-btn',
                     onClick: (event) => { event.stopPropagation(); setDecide({ kind: 'capability', item: ticket }) },
-                  }, t('ops.detail'))))
+                  }, t('ops.viewDetail'))))
             }))
           : null,
         pendingOps.length
@@ -4221,9 +4372,17 @@ const PA_ICON = h('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true', focusabl
               h('div', { className: 'sa-approval-head' },
                 h('span', { className: 'sa-spacer' }),
                 h('button', {
+                  className: 'sa-btn primary',
+                  onClick: (event) => { event.stopPropagation(); void answerOnce('op:' + op.id, 'ops-answer', { opId: op.id, decision: 'allow' }) },
+                }, t('ops.confirm')),
+                h('button', {
+                  className: 'sa-btn',
+                  onClick: (event) => { event.stopPropagation(); void answerOnce('op:' + op.id, 'ops-answer', { opId: op.id, decision: 'deny' }) },
+                }, t('ops.deny')),
+                h('button', {
                   className: 'sa-btn',
                   onClick: (event) => { event.stopPropagation(); setDock({ op }) },
-                }, t('ops.detail') || '审批详情')))))
+                }, t('ops.viewDetail'))))))
           : null,
         h('div', { className: 'sa-ticket-tools' },
           h('span', { className: 'sa-hint' }, boardAll ? t('workflow.allHint') : `${t('board.tickets')} ${tickets.length}`),

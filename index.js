@@ -2909,7 +2909,7 @@ const addPendingOp = (op) => {
     }, { prepend: true }))
 
     // 诊断用：构建标记，前台底部显示，便于确认运行的是新代码。
-    const BUILD = 'r35-2026-12-07';
+    const BUILD = 'r36-2026-12-08';
     const buildPayload = async () => {
       const state = await store.load()
       const memory = await readMemory(storeDir)

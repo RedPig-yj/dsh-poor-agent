@@ -70,6 +70,18 @@ Poor Agent 把「编排」从「执行」里拆出来：
 - 未知 RPC 方法返回 `bad-request`（此前静默返回全量快照）；
 - Worker 改 `delivery: 'caller'`，完成通知只走 `[worker_report]`，不再重复唤醒主控。
 
+## 3.1.0 审批卡直达、并排对比与对话排版（2026-12-08）
+
+- **审批卡上直接按钮**：权限申请、能力申请、破坏性操作三类卡片上有「确认 / 拒绝 / 查看详情」。确认一律按**原命令**执行，
+  同一张卡只受理一次（`answerOnce`），连点不会重复提交。
+- **详情先给执行细节**：工作流、工单、操作类型、工具、文件、命令、时间一屏看全，再看改动。
+- **并排源码对比**：覆盖/编辑文件左右两栏对比（左侧改动前、右侧改动后，各自行号，红底删除、绿底新增）；
+  能静态推断目标文件的 shell 命令同样给并排对比，推不出时保留可编辑的命令框。
+- **对话排版更易读**：首段加重（`sa-lead`）；首段以「结论 / 总结 / 一句话 / 摘要 / TL;DR」开头时渲染成高亮结论块（`sa-summary`）；
+  中文软换行合并后不留多余空格；用户消息也走 Markdown；最终答复单独成卡片，悬停显示复制 / 分支按钮；
+  只有思考没有正文的中间态收进工具折叠组（`sa-tool-think`）。
+- 判定为次版本（MINOR）：只新增卡片按钮与详情展示，包名、补丁 id、RPC 路径、存储结构均未变，覆盖升级即可。
+
 ## 3.0.1 破坏性记录的注释与运行指示（2026-12-07）
 
 - **工作流 chip 运行指示**：工作流会话或工单忙碌时，chip 里出现 13px 旋转弧线（1.5s 一圈 + 虚线描边），
@@ -115,7 +127,7 @@ Poor Agent 把「编排」从「执行」里拆出来：
 
 ```powershell
 # 锁定到发布提交。需要本机 PATH 里有 git —— DSH 桌面端不自带 git。
-dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.1"
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.1.0"
 ```
 
 装完**重启 DSH**（Host 侧的工具、状态接口和预设只在启动时加载，热重载不生效），然后刷新页面：侧栏出现
@@ -123,8 +135,8 @@ dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.1"
 
 ### 从本地 tgz 安装（无 git、无外网）
 
-1. 从 Releases 页下载 `dsh-poor-agent-3.0.1.tgz`，或自己跑 `npm pack` 打一个。
-2. DSH → **设置 → 插件** → 安装，粘贴该 `.tgz` 的**绝对路径**，例如 `C:\tmp\dsh-poor-agent-3.0.1.tgz`。
+1. 从 Releases 页下载 `dsh-poor-agent-3.1.0.tgz`，或自己跑 `npm pack` 打一个。
+2. DSH → **设置 → 插件** → 安装，粘贴该 `.tgz` 的**绝对路径**，例如 `C:\tmp\dsh-poor-agent-3.1.0.tgz`。
 3. 重启 DSH，刷新页面。
 
 > 插件以 bundle 形式发布（`dsh.bundle.patch` + `dsh.client`），安装时会自动插入两个预设和一个 Host 行，

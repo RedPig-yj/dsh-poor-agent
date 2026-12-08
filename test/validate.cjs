@@ -7,7 +7,7 @@ const fail = (message) => { console.error('FAIL:', message); process.exitCode = 
 const ok = (message) => console.log('ok:', message)
 
 const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
-if (pkg.name !== 'dsh-poor-agent' && pkg.name !== 'dsh-poor-agent') fail('package name')
+if (pkg.name !== 'dsh-poor-agent') fail('package name')
 if (pkg.dsh?.bundle?.patch !== './cordis.patch.yml') fail('bundle patch path')
 ok(`package ${pkg.name}@${pkg.version}`)
 
@@ -36,7 +36,7 @@ for (const presetId of ['poor-agent-router', 'poor-agent-worker']) {
   const preset = presets.get(presetId)
   if (!preset) { fail(`missing preset ${presetId}`); continue }
   const plugins = preset.config?.plugins ?? []
-  const ours = plugins.find((plugin) => plugin.name === 'dsh-poor-agent' || plugin.name === 'dsh-poor-agent')
+  const ours = plugins.find((plugin) => plugin.name === 'dsh-poor-agent')
   if (!ours) fail(`preset ${presetId} lacks dsh-poor-agent`)
   if (ours && ours.config?.role !== (presetId.endsWith('router') ? 'router' : 'worker')) fail(`preset ${presetId} role`)
   const names = plugins.map((plugin) => plugin.id)
@@ -45,7 +45,7 @@ for (const presetId of ['poor-agent-router', 'poor-agent-worker']) {
 }
 
 const router = presets.get('poor-agent-router')
-const workerPreset = router?.config?.plugins?.find((plugin) => plugin.name === 'dsh-poor-agent' || plugin.name === 'dsh-poor-agent')?.config?.workerPreset
+const workerPreset = router?.config?.plugins?.find((plugin) => plugin.name === 'dsh-poor-agent')?.config?.workerPreset
 if (workerPreset !== 'poor-agent-worker') fail(`workerPreset ${workerPreset}`)
 ok(`workerPreset -> ${workerPreset}`)
 

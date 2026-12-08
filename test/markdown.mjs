@@ -56,8 +56,15 @@ check('inline strong', renderInline('**粗体**', 'k').some((node) => node.type 
 check('inline code', renderInline('`x`', 'k').some((node) => node.type === 'code'))
 
 const plain = parseMarkdown('第一行\n第二行\n\n第二段')
-check('plain text paragraphs', kinds(plain).filter((kind) => kind === 'p.sa-p').length === 2)
-check('plain text keeps lines', plain[0].children.length === 1 && String(plain[0].children[0]).includes('第一行\n第二行'))
+check('plain text paragraphs', kinds(plain).filter((kind) => kind.startsWith('p.sa-p')).length === 2)
+check('first paragraph is the lead', kinds(plain)[0] === 'p.sa-p sa-lead')
+check('plain text keeps lines', plain[0].children.length === 1 && String(plain[0].children[0]).replace(/\s+/g, '').includes('第一行第二行'))
+check('soft wraps merge without stray space', !String(plain[0].children[0]).includes('行 第'))
+
+const summary = parseMarkdown('**结论：** 已全部通过。\n\n细节如下。')
+check('summary paragraph highlighted', kinds(summary)[0] === 'p.sa-p sa-summary')
+const afterHeading = parseMarkdown('## 标题\n\n正文第一段')
+check('heading keeps plain paragraph', kinds(afterHeading)[1] === 'p.sa-p')
 
 const ordered = parseMarkdown('1. 甲\n2. 乙')
 check('ordered list -> sa-ol', kinds(ordered).includes('ol.sa-list'))

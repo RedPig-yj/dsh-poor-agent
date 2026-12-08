@@ -7,6 +7,31 @@
 
 暂无。
 
+## [3.1.0] - 2026-12-08
+
+### Added
+
+- Approval cards carry inline decisions: permission, capability and destructive-operation cards show
+  **Confirm / Deny / View details**. Confirm and Deny call `approval-answer` / `capability-answer` / `ops-answer`
+  directly (Confirm runs the original command); `answerOnce` keeps one card to a single answer, so double clicks
+  cannot submit twice.
+- The approval sheet opens with an execution summary — workflow, ticket, operation type, tool, file, command and
+  time — before the change details.
+- Side-by-side source diff (`DiffView` + `diffSideBySide()`): before/after columns with independent line numbers,
+  red deletions and green additions, built on the existing line-level `diffRows()` LCS. File overwrites/edits always
+  get it; shell commands that can be statically analysed show the target file's diff; otherwise the command stays
+  editable.
+- New UI strings `ops.confirm` / `ops.viewDetail` / `ops.execDetail` / `ops.changeDetail` (zh + en).
+- Readable chat rendering: the first paragraph is emphasized (`sa-lead`), a leading 结论/总结/一句话/摘要/TL;DR
+  paragraph becomes a highlighted summary block (`sa-summary`), soft line breaks merge without a stray space
+  between CJK characters, user messages render Markdown, the final answer gets a card with hover copy/branch
+  actions, and thinking-only fragments fold into the tool group (`sa-tool-think`).
+
+### Changed
+
+- Build markers bumped to `r36-2026-12-08` (host `BUILD` and client `CLIENT_BUILD`); the panel title shows them.
+- The card entry "审批详情" is now "查看详情": the card answers in place and the sheet is read-only detail.
+
 ## [3.0.1] - 2026-12-07
 
 ### Added
@@ -295,7 +320,8 @@ Worker 会话并行执行，结果自动回流。
   `effects` / `store` / `mandate` / `markdown`），不需要 DSH 运行时。
 - **文档**：中英 README、`docs/ARCHITECTURE.md`（架构与原理）、`docs/PLAN-v2.md`（冻结方案）。
 
-[Unreleased]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v3.0.1...HEAD
+[Unreleased]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v3.1.0
 [3.0.1]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v3.0.1
 [3.0.0]: https://github.com/RedPig-yj/dsh-poor-agent/releases/tag/v3.0.0
 [2.3.0]: https://github.com/RedPig-yj/dsh-poor-agent/compare/v2.2.0...v2.3.0

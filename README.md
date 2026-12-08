@@ -107,6 +107,17 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 - **Annotations in the destructive-operation record (v3.0.1)** — an annotation appears as soon as it is written, the tree
   stops jumping to the newest entry, and the editor closes on Escape, on `×`, or on a click outside it.
 
+- **Approval cards act in place (v3.1.0)** — permission, capability and destructive-operation cards now carry
+  Confirm / Deny / View details buttons. Confirm always runs the original command, and `answerOnce` keeps one card
+  to a single answer, so double clicks cannot submit twice.
+- **Side-by-side diff in the approval sheet (v3.1.0)** — the sheet lists the execution facts first (workflow, ticket,
+  operation type, tool, file, command, time), then shows a two-column before/after diff with independent line numbers,
+  red deletions and green additions. Shell commands that can be statically analysed show the target file's own diff;
+  otherwise the command stays editable.
+- **Readable chat rendering (v3.1.0)** — the first paragraph is emphasized, a leading 结论 / 总结 / TL;DR line becomes a
+  highlighted summary block, Chinese soft line breaks merge without stray spaces, user messages render Markdown,
+  and the final answer sits in a card whose copy / branch actions appear on hover.
+
 ## Requirements and compatibility
 
 | Item | Requirement |
@@ -123,7 +134,7 @@ slightly *faster* (0.92×). That is the positioning, not a bug.
 
 ```powershell
 # Pinned to the release commit. Requires git on PATH — the DSH desktop app does not bundle git.
-dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.0.1"
+dsh plugin --profile desktop add "github:RedPig-yj/dsh-poor-agent#v3.1.0"
 ```
 
 **Restart DSH** afterwards (Host-side tools, the state endpoint and the presets load at startup; hot reload is not
@@ -131,9 +142,9 @@ enough), then refresh the page. The **"Poor Agent"** sidebar entry means it is l
 
 ### From a local tarball (no git, no network)
 
-1. Download `dsh-poor-agent-3.0.1.tgz` from the Releases page, or build it yourself with `npm pack`.
+1. Download `dsh-poor-agent-3.1.0.tgz` from the Releases page, or build it yourself with `npm pack`.
 2. DSH → **Settings → Plugins** → install, and paste the **absolute** path of the `.tgz` — for example
-   `C:\tmp\dsh-poor-agent-3.0.1.tgz`.
+   `C:\tmp\dsh-poor-agent-3.1.0.tgz`.
 3. Restart DSH, then refresh the page.
 
 > The plugin ships as a bundle (`dsh.bundle.patch` + `dsh.client`). Installation inserts two presets and a host row;
